@@ -979,7 +979,6 @@ async function cashBook(filters = {}) {
   // Direction comes from the document type rather than from a cash leg, because there is no ledger
   // to read: a receipt brings money in, an expense sends it out. FROM/TO then follow the same rule
   // as the posted rows — FROM is where the money leaves, TO where it lands.
-  const UNPOSTED_LABELS = { RECEIPT: 'Receipt', EXPENSE: 'Expense', SETTLEMENT: 'Settlement' };
   let unpostedSeq = txnSeq;
   for (const u of unpostedRaw) {
     unpostedSeq += 1;
@@ -996,7 +995,9 @@ async function cashBook(filters = {}) {
     const to = isIn ? money : party;
     const base = {
       date: toISODate(u.entry_date),
-      remarks: u.remarks || `${UNPOSTED_LABELS[u.kind]} — not yet posted`,
+      // Only what the user typed; an unposted voucher with no remarks stays blank (per the user,
+      // 2026-11-28) — the (UNPOSTED) tag beside the name already says it is not posted.
+      remarks: u.remarks || '',
       // The draft's own mode, same as the posted side — CHEQUE_ISSUED/CHEQUE_ENDORSED both read
       // CHEQUE, since that distinction matters to the posting engine and not to a day book.
       mode: u.payment_mode ? (u.payment_mode.startsWith('CHEQUE') ? 'CHEQUE' : u.payment_mode) : (isCashPair ? 'CASH' : 'CHEQ./ONLINE'),

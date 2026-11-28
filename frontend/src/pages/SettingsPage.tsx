@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import AppLayout from '@/components/AppLayout';
 import * as api from '@/lib/api';
-import { Save, Lock, User, RefreshCw, Download, CheckCircle2, AlertTriangle, ShieldCheck, Cpu, Sparkles, Server, DatabaseBackup, HardDrive, FolderOpen, Trash2 } from 'lucide-react';
+import { Save, Lock, User, RefreshCw, Download, CheckCircle2, AlertTriangle, ShieldCheck, Cpu, Sparkles, Server, DatabaseBackup, HardDrive, FolderOpen, Trash2, ArchiveRestore } from 'lucide-react';
 import { formatDateTime } from '@/lib/utils';
 import { useEscapeToClose } from '@/hooks/useEscapeToClose';
 
@@ -253,6 +253,91 @@ export default function SettingsPage() {
 
   const formatSize = (bytes: number | null) =>
     bytes == null ? '' : `${(bytes / 1024 / 1024).toFixed(0)} MB`;
+
+  // Restore from Backup File (per the user, 2026-11-29 — moving the client from a laptop to a
+  // desktop). Choose a .bak → see what it holds → password twice (same gate as Reset Database) →
+  // the live database is replaced and the app returns to login. The backend keeps a copy of the
+  // database it replaces and puts it back by itself if the restore fails.
+  const [restoreInfo, setRestoreInfo] = useState<api.RestoreFileInfo | null>(null);
+  const [restoreStep, setRestoreStep] = useState<'idle' | 'password1' | 'password2' | 'running' | 'done'>('idle');
+  const [restoreChoosing, setRestoreChoosing] = useState(false);
+  const [restorePassword1, setRestorePassword1] = useState('');
+  const [restorePassword2, setRestorePassword2] = useState('');
+  const [restoreError, setRestoreError] = useState('');
+  const [restoreDialogError, setRestoreDialogError] = useState('');
+  const [restoreBusy, setRestoreBusy] = useState(false);
+
+  const handleChooseRestoreFile = async () => {
+    setRestoreError('');
+    if (!window.api?.backup) {
+      setRestoreError('Preview mode — restoring works only in the desktop app.');
+      return;
+    }
+    setRestoreChoosing(true);
+    const res = await window.api.backup.chooseRestoreFile();
+    setRestoreChoosing(false);
+    if (!res.ok) {
+      setRestoreInfo(null);
+      setRestoreError(res.error?.message || 'Could not read the backup file.');
+      return;
+    }
+    if (res.data?.canceled || !res.data?.info) return;
+    setRestoreInfo(res.data.info);
+  };
+
+  const handleCancelRestore = async () => {
+    setRestoreInfo(null);
+    setRestoreError('');
+    if (window.api?.backup) await window.api.backup.cancelRestore();
+  };
+
+  const closeRestoreDialog = () => {
+    setRestoreStep('idle');
+    setRestorePassword1('');
+    setRestorePassword2('');
+    setRestoreDialogError('');
+    setRestoreBusy(false);
+  };
+
+  const openRestoreDialog = () => {
+    setRestorePassword1('');
+    setRestorePassword2('');
+    setRestoreDialogError('');
+    setRestoreStep('password1');
+  };
+
+  useEscapeToClose(restoreStep === 'password1', closeRestoreDialog);
+  useEscapeToClose(restoreStep === 'password2' && !restoreBusy, closeRestoreDialog);
+
+  const handleRestoreStep1Next = async () => {
+    if (!restorePassword1) { setRestoreDialogError('Enter your password.'); return; }
+    setRestoreBusy(true);
+    setRestoreDialogError('');
+    const res = await api.verifyPassword(restorePassword1);
+    setRestoreBusy(false);
+    if (!res.ok) { setRestoreDialogError(res.error?.message || 'Incorrect password.'); return; }
+    setRestoreStep('password2');
+  };
+
+  const handleRestoreConfirm = async () => {
+    if (!restorePassword2) { setRestoreDialogError('Re-enter your password to confirm.'); return; }
+    if (!window.api?.backup) return;
+    setRestoreDialogError('');
+    setRestoreStep('running');
+    const res = await window.api.backup.restore({ password: restorePassword2 });
+    if (!res.ok) {
+      // The backend has already put the previous database back (or says exactly where its copy is).
+      closeRestoreDialog();
+      setRestoreInfo(null);
+      setRestoreError(res.error?.message || 'The restore failed.');
+      return;
+    }
+    setRestoreStep('done');
+    // The users table was replaced with the backup's, so this session no longer means anything.
+    setTimeout(() => {
+      dispatch({ type: 'LOGOUT' });
+    }, 2500);
+  };
 
   // Danger Zone — "Reset Database". A two-step password gate (re-enter, then re-enter again to
   // confirm) in front of one irreversible action: both prompts are verified server-side via the
@@ -557,6 +642,144 @@ export default function SettingsPage() {
                 against losing the computer, not against a mistake made earlier and noticed later.
               </p>
             </div>
+
+            {/* Restore from Backup File — replaces this PC's database with a .bak, e.g. one made on
+                the old computer when moving Wentox to a new one. */}
+            <div className="card-white p-6 md:p-8 bg-white border max-w-xl mx-auto mt-6">
+              <div className="border-b pb-4 mb-6">
+                <h3 className="font-lora font-semibold text-lg text-slate-800 flex items-center gap-2">
+                  <ArchiveRestore size={20} className="text-[#B08D57]" /> Restore from Backup File
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  Replaces the database on this computer with a Wentox backup file (.bak) — for example
+                  the one made with Back Up to Drive Now on the old computer, when moving Wentox to a new one.
+                </p>
+              </div>
+
+              {restoreError && (
+                <div className="banner-error rounded-lg px-4 py-3 text-sm mb-4">{restoreError}</div>
+              )}
+
+              {restoreInfo ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 mb-5">
+                  <div className="text-[11px] uppercase tracking-wide text-slate-400 font-bold mb-2">Backup file</div>
+                  <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+                    <span className="text-slate-500">File</span>
+                    <span className="font-mono text-slate-800 break-all">{restoreInfo.file_name}</span>
+                    <span className="text-slate-500">Taken on</span>
+                    <span className="font-semibold text-slate-800">{formatDateTime(restoreInfo.taken_at)}</span>
+                    <span className="text-slate-500">From computer</span>
+                    <span className="font-semibold text-slate-800">{restoreInfo.machine_name}</span>
+                    <span className="text-slate-500">Database</span>
+                    <span className="font-mono text-slate-800">{restoreInfo.database_name}</span>
+                    {restoreInfo.size_bytes ? (
+                      <>
+                        <span className="text-slate-500">Size</span>
+                        <span className="text-slate-800">{formatSize(restoreInfo.size_bytes)}</span>
+                      </>
+                    ) : null}
+                  </div>
+                  <div className="flex justify-end gap-2 mt-4">
+                    <button
+                      type="button"
+                      onClick={handleCancelRestore}
+                      className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openRestoreDialog}
+                      className="flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-lg bg-red-700 text-white hover:bg-red-800 cursor-pointer"
+                    >
+                      <ArchiveRestore size={14} /> Restore This Backup…
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex justify-end mb-5">
+                  <button
+                    type="button"
+                    onClick={handleChooseRestoreFile}
+                    disabled={restoreChoosing}
+                    className="btn-gold flex items-center justify-center gap-2 px-6 py-2.5 text-xs font-semibold disabled:opacity-60 cursor-pointer w-full sm:w-auto"
+                  >
+                    <FolderOpen size={15} className={restoreChoosing ? 'animate-pulse' : ''} />
+                    {restoreChoosing ? 'Reading File…' : 'Choose Backup File…'}
+                  </button>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400 font-medium leading-relaxed">
+                Everything currently on this computer is replaced by what is in the file, including the
+                user logins — afterwards, log in with the usernames and passwords from the backup. A copy of
+                the data being replaced is saved in the live backup folder first, and if the restore fails
+                it is put back automatically.
+              </p>
+            </div>
+
+            {(restoreStep === 'password1' || restoreStep === 'password2') && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                <div className="card-white bg-white p-6 max-w-sm w-full rounded-xl border-2 border-red-200">
+                  <h4 className="font-lora font-semibold text-base text-red-700 flex items-center gap-2 mb-1">
+                    <AlertTriangle size={18} /> {restoreStep === 'password1' ? 'Confirm Your Identity' : 'Replace All Data on This Computer?'}
+                  </h4>
+                  <p className="text-xs text-slate-500 mb-4">
+                    {restoreStep === 'password1'
+                      ? 'Type your password to continue.'
+                      : `Everything on this computer will be replaced with the backup taken on ${restoreInfo ? formatDateTime(restoreInfo.taken_at) : ''}. Type your password again to confirm.`}
+                  </p>
+                  <input
+                    key={restoreStep}
+                    type="password"
+                    autoFocus
+                    value={restoreStep === 'password1' ? restorePassword1 : restorePassword2}
+                    onChange={e => (restoreStep === 'password1' ? setRestorePassword1 : setRestorePassword2)(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key !== 'Enter') return;
+                      e.preventDefault();
+                      void (restoreStep === 'password1' ? handleRestoreStep1Next() : handleRestoreConfirm());
+                    }}
+                    placeholder={restoreStep === 'password1' ? 'Password' : 'Password (again)'}
+                    className="soleria-input w-full mb-2"
+                  />
+                  {restoreDialogError && <p className="text-xs text-red-600 font-semibold mb-2">{restoreDialogError}</p>}
+                  <div className="flex justify-end gap-2 mt-4">
+                    <button type="button" onClick={closeRestoreDialog} disabled={restoreBusy} className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-60">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={restoreStep === 'password1' ? handleRestoreStep1Next : handleRestoreConfirm}
+                      disabled={restoreBusy}
+                      className="px-4 py-2 text-xs font-bold rounded-lg bg-red-700 text-white hover:bg-red-800 disabled:opacity-60"
+                    >
+                      {restoreStep === 'password1' ? (restoreBusy ? 'Checking…' : 'Next') : 'Yes, Restore'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {restoreStep === 'running' && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                <div className="card-white bg-white p-6 max-w-sm w-full rounded-xl border text-center">
+                  <ArchiveRestore size={28} className="text-[#B08D57] mx-auto mb-2 animate-pulse" />
+                  <h4 className="font-lora font-semibold text-base text-slate-800 mb-1">Restoring…</h4>
+                  <p className="text-xs text-slate-500">This can take a few minutes. Do not close Wentox or turn off the computer.</p>
+                </div>
+              </div>
+            )}
+
+            {restoreStep === 'done' && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+                <div className="card-white bg-white p-6 max-w-sm w-full rounded-xl border-2 border-green-200 text-center">
+                  <CheckCircle2 size={28} className="text-green-600 mx-auto mb-2" />
+                  <h4 className="font-lora font-semibold text-base text-slate-800 mb-1">Backup Restored</h4>
+                  <p className="text-xs text-slate-500">Returning to the login screen — log in with a username and password from the backup.</p>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

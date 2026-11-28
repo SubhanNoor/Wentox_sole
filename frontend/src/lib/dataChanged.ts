@@ -13,7 +13,7 @@
 const WRITE_ACTIONS = new Set([
   'create', 'update', 'remove', 'reactivate', 'post', 'unpost', 'confirm', 'unconfirm',
   'deposit', 'bounce', 'endorse-to-vendor', 'endorse-to-expense', 'return-to-sender', 'reverse-allocation', 'bounce-allocation',
-  'mark-cleared', 'adjust', 'log-production', 'reduce-vendor-stock', 'run',
+  'mark-cleared', 'adjust', 'log-production', 'reduce-vendor-stock', 'run', 'restore',
 ]);
 // `<feature>:run` is only a write for these (system reset, salary/wage runs are create/post).
 const RUN_WRITES = new Set(['system-reset']);

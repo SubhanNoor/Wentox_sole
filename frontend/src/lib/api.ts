@@ -2484,6 +2484,12 @@ declare global {
         runExternal: () => Promise<ApiResult<{ path: string; sizeBytes: number | null }>>;
         // Opens the native folder picker and remembers the choice; { canceled: true } if dismissed.
         chooseExternalFolder: () => Promise<ApiResult<{ canceled: boolean; folder?: string }>>;
+        // Restore from Backup File (restore.service.js). Step 1 opens the file picker, copies the
+        // chosen .bak next to the live backup and returns what it holds; nothing is replaced yet.
+        chooseRestoreFile: () => Promise<ApiResult<{ canceled: boolean; info?: RestoreFileInfo }>>;
+        cancelRestore: () => Promise<ApiResult<{ ok: true }>>;
+        // Step 2 replaces the live database (password re-verified) and ends the session.
+        restore: (payload: { password: string }) => Promise<ApiResult<{ ok: true; safety_backup: string | null }>>;
       };
       alerts: {
         list: () => Promise<ApiResult<AlertRow[]>>;
@@ -2740,6 +2746,15 @@ export async function updateCredentials(payload: { currentPassword: string; user
 export async function verifyPassword(password: string): Promise<ApiResult<{ ok: true }>> {
   if (!window.api) return NO_BRIDGE;
   return window.api.auth.verifyPassword({ password });
+}
+
+/** What a chosen .bak holds, read from its header before anything is replaced. */
+export interface RestoreFileInfo {
+  file_name: string;
+  database_name: string;
+  machine_name: string;
+  taken_at: string;
+  size_bytes: number | null;
 }
 
 // Danger-zone "Reset Database" — drops and recreates both the main database and the backup

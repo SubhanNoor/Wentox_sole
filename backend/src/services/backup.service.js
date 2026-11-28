@@ -23,6 +23,10 @@ let lastSyncAt = null;
 let lastSyncError = null;
 let syncInFlight = null; // Promise, so a manual click during an auto-sync just awaits it instead of racing a second RESTORE.
 
+// Set while restore.service.js replaces the main database: a mirror sync must not BACKUP a
+// database that is offline half-way through a RESTORE.
+let suspended = false;
+
 let lastExternalAt = null;
 let lastExternalError = null;
 let lastExternalSizeBytes = null;
@@ -135,6 +139,7 @@ async function runSyncNow() {
 // flight) — otherwise a write landing after an in-flight BACKUP DATABASE has already taken its
 // snapshot could get silently marked "captured" even though that run never saw it.
 async function sync() {
+  if (suspended) throw ApiError.conflict('A database restore is running — try again when it finishes.', 'RESTORE_RUNNING');
   if (syncInFlight) return syncInFlight;
   consumeDirty();
   syncInFlight = runSyncNow()
@@ -148,7 +153,7 @@ async function sync() {
 // when nothing has been written since the last sync. Peeks the flag rather than consuming it here
 // — sync() itself is what actually consumes it, at the point it commits to a new run.
 async function syncIfDirty() {
-  if (!isDirty()) return;
+  if (suspended || !isDirty()) return;
   try {
     await sync();
   } catch (err) {
@@ -261,6 +266,9 @@ function writeRestoreInstructions(folder, bakPath) {
     'changing [' + db + '] in step 2 and pointing the MOVE paths at new filenames.',
     '',
     'Wentox then needs to be told to use it, in %ProgramData%\\Wentox\\app-config.json.',
+    '',
+    'EASIER: in Wentox open Settings > Backup > Restore from Backup File and choose this',
+    'file. It does all of the above for you and keeps a copy of the data it replaces.',
   ].join('\r\n'); // CRLF — this is opened in Notepad on Windows more often than anywhere else
   try {
     fs.writeFileSync(path.join(folder, RESTORE_INSTRUCTIONS_FILENAME), text);
@@ -316,6 +324,7 @@ async function runExternalBackupNow() {
 // Same single-flight guard as sync(): a double-click must not start a second BACKUP against the
 // file the first one is still writing.
 async function backupToExternal() {
+  if (suspended) throw ApiError.conflict('A database restore is running — try again when it finishes.', 'RESTORE_RUNNING');
   if (externalInFlight) return externalInFlight;
   externalInFlight = runExternalBackupNow()
     .then((result) => {
@@ -327,6 +336,17 @@ async function backupToExternal() {
     .catch((err) => { lastExternalError = err.message || String(err); throw err; })
     .finally(() => { externalInFlight = null; });
   return externalInFlight;
+}
+
+// Called by restore.service.js. Waits for a sync already running to finish, then blocks new ones.
+async function suspend() {
+  suspended = true;
+  if (syncInFlight) await syncInFlight.catch(() => {});
+  if (externalInFlight) await externalInFlight.catch(() => {});
+}
+
+function resume() {
+  suspended = false;
 }
 
 function status() {
@@ -345,4 +365,4 @@ function status() {
   };
 }
 
-module.exports = { sync, syncIfDirty, ensureInitialBackup, backupToExternal, status };
+module.exports = { sync, syncIfDirty, ensureInitialBackup, backupToExternal, status, suspend, resume };
