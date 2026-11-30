@@ -204,6 +204,11 @@ export function ReportKhaataContent({ scope = 'customer' }: ReportKhaataContentP
   // The real closing balance, whatever the search is showing (the Grand Total row is the whole
   // ledger's, like Cash Book's: narrowing the rows must not change what the account closes on).
   const closingBalance = ledger ? (ledger.rows.length ? ledger.rows[ledger.rows.length - 1].balance : ledger.opening_balance) : 0;
+  // Net pairs for the period (per the user, 2026-11-30): sale bills less sale returns (a return's
+  // pairs are stored positive). Whole ledger, like the Debit/Credit totals beside it.
+  const totalPairs = ledger
+    ? ledger.rows.reduce((sum, r) => sum + (r.type === 'Sale Return' ? -1 : 1) * (Number(r.pairs) || 0), 0)
+    : 0;
 
   const handleExportExcel = () => {
     if (accountBaId == null) {
@@ -371,7 +376,8 @@ export function ReportKhaataContent({ scope = 'customer' }: ReportKhaataContentP
             );
           })}
           <tr className="excel-print-total-row excel-print-double-bottom" style={{ fontWeight: 'bold', backgroundColor: '#f2f2f2' }}>
-            <td colSpan={6} style={{ ...TD, fontSize: '11px', fontWeight: 'bold' }}>GRAND TOTAL</td>
+            <td colSpan={5} style={{ ...TD, fontSize: '11px', fontWeight: 'bold' }}>GRAND TOTAL</td>
+            <td style={{ ...TD, fontSize: '11px', textAlign: 'right', color: '#0f172a' }}>{totalPairs !== 0 ? totalPairs.toLocaleString('en-PK') : '-'}</td>
             <td style={{ ...TD, fontSize: '11px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>{formatCurrency(ledger?.total_debit || 0)}</td>
             <td style={{ ...TD, fontSize: '11px', textAlign: 'right', fontFamily: 'monospace', color: '#e11d48' }}>({formatCurrency(ledger?.total_credit || 0)})</td>
             <td style={{ ...TD, fontSize: '11px', textAlign: 'right', fontFamily: 'monospace', textDecoration: 'underline', color: balanceColor(closingBalance) }}>{formatCurrency(closingBalance)}</td>
