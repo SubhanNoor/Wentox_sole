@@ -73,6 +73,44 @@ function setMainModal(win, open) {
   return true;
 }
 
+// Children minimized BECAUSE the main window was minimized. Only these come back when it is
+// restored — a child the user minimized on its own beforehand stays minimized.
+const minimizedWithMain = new Set();
+
+function minimizeChildrenWithMain() {
+  for (const w of childWindows) {
+    if (w.isDestroyed() || w.isMinimized() || !w.isVisible()) continue;
+    minimizedWithMain.add(w);
+    w.minimize();
+  }
+}
+
+function restoreChildrenWithMain() {
+  if (!minimizedWithMain.size || !mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+  // Walk childWindows (oldest-used first) so the most recently used child ends up on top again. A
+  // copy: a restored child's 'focus' handler moves it to the end of the live Set mid-walk.
+  for (const w of [...childWindows]) {
+    if (!minimizedWithMain.has(w) || w.isDestroyed()) continue;
+    if (w.isMinimized()) w.restore();
+  }
+  minimizedWithMain.clear();
+  if (isAppActive() || childrenOnTop) {
+    childrenOnTop = true;
+    raiseChildren();
+  }
+}
+
+// The dock icon or Alt+Tab can bring back a CHILD of the minimized group first (the window manager
+// picks the app's most recent window), leaving the main window down — reported by the user,
+// 2026-12-06: "maximize doesnt work". Any member coming back brings the whole group back: the main
+// window is restored (as it was, maximized), and its own restore event brings the other children.
+function restoreGroupFromChild(win) {
+  if (!minimizedWithMain.has(win) || win.isMinimized()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  else restoreChildrenWithMain();
+}
+
 let syncScheduled = false;
 let childrenOnTop = false;
 function scheduleOnTopSync() {
@@ -360,7 +398,8 @@ function createAppWindow(page, tab, { child = false, params = {}, opener = null 
     if (opener && !opener.isDestroyed()) openerOf.set(win, opener);
     // Most recently used goes last — see raiseChildren().
     win.on('focus', () => { childWindows.delete(win); childWindows.add(win); });
-    win.on('closed', () => childWindows.delete(win));
+    for (const evt of ['restore', 'show', 'focus']) win.on(evt, () => restoreGroupFromChild(win));
+    win.on('closed', () => { childWindows.delete(win); minimizedWithMain.delete(win); });
   } else {
     mainWindow = win;
     win.on('closed', () => {
@@ -374,6 +413,11 @@ function createAppWindow(page, tab, { child = false, params = {}, opener = null 
     // The dropdown is pinned to a spot on the main window — anything that moves or hides that window
     // takes it down rather than leaving it floating in the wrong place.
     for (const evt of ['move', 'resize', 'minimize', 'hide']) win.on(evt, () => hideMenuPopup(win));
+    // Child windows follow the main window down to the taskbar and back up (per the user,
+    // 2026-12-06): minimizing the main window minimizes every open child, and restoring /
+    // maximizing it brings them back, in their own stacking order.
+    win.on('minimize', () => minimizeChildrenWithMain());
+    for (const evt of ['restore', 'maximize', 'show', 'focus']) win.on(evt, () => restoreChildrenWithMain());
   }
 
   const query = { ...params };
