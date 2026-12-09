@@ -182,10 +182,10 @@ async function setStatus(transaction, jvId, status, updatedBy) {
   return result.rowsAffected[0];
 }
 
-// One ledger_entries row per line — each line's own narration if given, else the header reason
-// prefixed with the voucher id, so every ledger it lands on says which JV moved it and why. reason
-// is optional now (changes-14-09-26.md JV-03) — when neither a line narration nor a header reason
-// is present, the voucher id alone is enough; printing "— null"/"— undefined" is not acceptable.
+// One ledger_entries row per line — each line's own narration if given, else the header reason.
+// No "Journal Voucher #N" prefix (2026-12-09, per the user): the ledger already shows the document
+// type and voucher_no in their own columns, so the prefix only repeated them. reason is optional
+// (changes-14-09-26.md JV-03) — with neither, the narration is NULL, never "null"/"undefined".
 async function insertLedgerEntries(transaction, { jvId, jvDate, lines, reason }) {
   for (const line of lines) {
     const detail = line.narration || reason;
@@ -195,7 +195,7 @@ async function insertLedgerEntries(transaction, { jvId, jvDate, lines, reason })
       debit: { type: sql.Decimal(14, 2), value: line.debit },
       credit: { type: sql.Decimal(14, 2), value: line.credit },
       sourceId: { type: sql.Int, value: jvId },
-      narration: { type: sql.NVarChar(500), value: detail ? `Journal Voucher #${jvId} — ${detail}` : `Journal Voucher #${jvId}` },
+      narration: { type: sql.NVarChar(500), value: detail || null },
     });
     await request.query(`
       INSERT INTO dbo.ledger_entries (entry_date, ba_id, debit, credit, source_type, source_id, narration)

@@ -365,10 +365,16 @@ function formatLedgerRow(r, viewedBaId) {
       narration = parts.join(' — ');
       break;
     }
-    // The stored narration already carries the reason and the other side, so it stands as-is —
-    // showing a bare "Journal Voucher" would hide exactly the thing a JV row needs to explain.
+    // The stored narration is the line's narration (else the header reason) and stands as-is.
+    // Rows posted before 2026-12-09 still carry a "Journal Voucher #N — " prefix that repeats the
+    // Type/Inv No columns (and N was the internal jv_id, not voucher_no) — stripped here so old and
+    // new postings read the same without rewriting posted ledger data.
     case 'JOURNAL_VOUCHER':
       type = 'Journal Voucher'; inv_no = r.jv_voucher_no != null ? Number(r.jv_voucher_no) || r.jv_voucher_no : null;
+      // Tied to this row's own jv_id so a user-typed "Journal Voucher #…" narration is left alone;
+      // a pre-2026-09-18 row may have stored the reason as the text "null" — that reads as empty.
+      narration = (narration || '').replace(new RegExp(`^Journal Voucher #${r.source_id}\\b(\\s*—\\s*)?`), '');
+      if (narration === 'null') narration = '';
       break;
     case 'PURCHASE':
       // LED-01 (changes-14-09-26.md, corrected 2026-09-15 per the client): a single-item purchase
@@ -412,11 +418,10 @@ function formatLedgerRow(r, viewedBaId) {
       break;
   }
 
-  // Stored narrations were written with the document's INTERNAL id ("Sale bill #5026", "Journal
-  // Voucher #2006 — …") — swap that for the number the user knows it by, i.e. the same Inv # shown
+  // Stored narrations were written with the document's INTERNAL id ("Sale bill #5026") — swap that for the number the user knows it by, i.e. the same Inv # shown
   // beside it (per the user, 2026-09-18: "why in narration it shows sale bill no 5026").
   if (inv_no != null && narration && r.source_id != null) {
-    const idRef = new RegExp(`^((?:Sale bill|Sale return|Purchase|Purchase return|Journal Voucher) #)${r.source_id}\\b`, 'i');
+    const idRef = new RegExp(`^((?:Sale bill|Sale return|Purchase|Purchase return) #)${r.source_id}\\b`, 'i');
     narration = narration.replace(idRef, `$1${inv_no}`);
   }
 
