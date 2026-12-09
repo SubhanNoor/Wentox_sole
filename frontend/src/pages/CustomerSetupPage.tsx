@@ -16,12 +16,15 @@ import { getWindowParam, isChildWindow } from '@/lib/windowParams';
 import { usePersistentField, useClearPageDraft } from '@/hooks/usePersistentField';
 import { useEscapeToClose } from '@/hooks/useEscapeToClose';
 import { useDataVersion } from '@/hooks/useDataVersion';
+import { useListScrollRestore } from '@/hooks/useListScrollRestore';
 
 export default function CustomerSetupPage() {
   // Re-runs the loads below when another window saves something (live update, 2026-10-15).
   const dataVersion = useDataVersion();
   // Directory view state
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(() => { const p = getWindowParam('selectedCustomerId'); return p != null ? Number(p) : null; });
+  // Back to the list lands where it was left (2026-12-09).
+  useListScrollRestore(!!selectedCustomerId);
   const [searchQuery, setSearchQuery] = useState('');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 

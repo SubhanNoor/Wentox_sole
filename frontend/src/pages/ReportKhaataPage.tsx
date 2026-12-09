@@ -16,6 +16,7 @@ import { REPORT_COLORS } from '@/components/reports/reportColors';
 import { getWindowParam } from '@/lib/windowParams';
 import wentoxLogo from '@/assets/wentox_logo.png';
 import { useDataVersion } from '@/hooks/useDataVersion';
+import { useListScrollRestore } from '@/hooks/useListScrollRestore';
 import StickyFilter from '@/components/StickyFilter';
 import ReportSearchBar from '@/components/reports/ReportSearchBar';
 
@@ -389,6 +390,8 @@ export function ReportKhaataContent({ scope = 'customer' }: ReportKhaataContentP
   );
 
   const showingStatement = accountBaId != null;
+  // Back to the list lands where it was left (2026-12-09).
+  useListScrollRestore(showingStatement);
   // The cursor lands in the search box whenever the accounts list is showing — on open and on
   // "Back to list" (per the user, 2026-11-23), same as Overall Trail's list view.
   // On a statement it is the statement's own search bar (2026-11-26).

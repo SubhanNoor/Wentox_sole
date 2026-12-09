@@ -11,6 +11,7 @@ import wentoxLogo from '@/assets/wentox_logo.png';
 import { ReportPrintPreviewModal } from '@/components/reports/ReportPrintPreviewModal';
 import { getWindowParam, isChildWindow } from '@/lib/windowParams';
 import { useDataVersion } from '@/hooks/useDataVersion';
+import { useListScrollRestore } from '@/hooks/useListScrollRestore';
 import StickyFilter from '@/components/StickyFilter';
 import ReportSearchBar from '@/components/reports/ReportSearchBar';
 
@@ -42,6 +43,8 @@ export default function OverallSearchPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [entityFilter, setEntityFilter] = useState<'all' | EntityType>('all');
   const [selectedPerson, setSelectedPerson] = useState<PersonEntity | null>(null);
+  // Back to the list lands where it was left (2026-12-09).
+  useListScrollRestore(selectedPerson != null);
   const [isClosing, setIsClosing] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 

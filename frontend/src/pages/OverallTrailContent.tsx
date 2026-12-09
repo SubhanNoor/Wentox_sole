@@ -14,6 +14,7 @@ import LiveReportDocument from '@/components/reports/LiveReportDocument';
 import { REPORT_COLORS } from '@/components/reports/reportColors';
 import { getWindowParam, isChildWindow } from '@/lib/windowParams';
 import { useDataVersion } from '@/hooks/useDataVersion';
+import { useListScrollRestore } from '@/hooks/useListScrollRestore';
 import StickyFilter from '@/components/StickyFilter';
 import { ledgerRowMatches } from '@/lib/ledgerSearch';
 import ReportSearchBar from '@/components/reports/ReportSearchBar';
@@ -70,6 +71,8 @@ export default function OverallTrailContent({ initialGroup = 'all' }: OverallTra
   };
 
   const [selectedAccount, setSelectedAccount] = useState<OverallTrailRow | null>(null);
+  // Back to the list lands where it was left (2026-12-09).
+  useListScrollRestore(selectedAccount != null);
 
   // G-03 (changes-14-09-26.md): the cursor lands in the search box whenever the grouped-list view
   // is showing — on first open, and again on returning to it from a drill-down.

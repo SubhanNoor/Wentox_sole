@@ -15,6 +15,7 @@ import LiveReportDocument from '@/components/reports/LiveReportDocument';
 import { REPORT_COLORS, signedColor } from '@/components/reports/reportColors';
 import { getWindowParam } from '@/lib/windowParams';
 import { useDataVersion } from '@/hooks/useDataVersion';
+import { useListScrollRestore } from '@/hooks/useListScrollRestore';
 import StickyFilter from '@/components/StickyFilter';
 import ReportSearchBar from '@/components/reports/ReportSearchBar';
 import { ledgerRowMatches } from '@/lib/ledgerSearch';
@@ -29,6 +30,8 @@ export function VendorReportContent() {
   // it. Vendor "all" = summary of every vendor; a vendor picked = that vendor's ledger statement.
   // Every visit starts fresh (all vendors, Skip Zero off, last 3 months -> today), per the user.
   const [vendorFilter, setVendorFilter] = useState(() => getWindowParam('vendor') || 'all');
+  // Back to the list lands where it was left (2026-12-09).
+  useListScrollRestore(vendorFilter !== 'all');
   const [skipZero, setSkipZero] = useState(() => getWindowParam('skipZero') === '1');
   // Search bar on the vendors summary (per the user, 2026-11-26: every report has one, focused on
   // open and again on going back to the summary). The vendor dropdown still opens one vendor's ledger.
