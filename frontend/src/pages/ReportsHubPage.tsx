@@ -15,7 +15,12 @@ type ReportTab =
   | 'account-ledger' | 'business-ledger' | 'cash-book' | 'product-ledger'
   | 'overall-trail' | 'vendor-balances' | 'customer-balances';
 
-// `hidden`: still opens from the menu, but has no button in the tab bar.
+// No "Reports Hub" any more (per the user, 2026-12-16): each report opens as its own screen, titled
+// with its own name, and reached from the menus (3.x account, 4.x stock, 5.x sales — every report
+// is in one). The top bar shows only the report and its sister reports (FAMILIES below); a report
+// with no sisters gets no bar.
+//
+// `hidden`: no pill even inside a family (Customer Report, per the user 2026-11-19 / 2026-12-16).
 const TABS: { key: ReportTab; label: string; hidden?: boolean }[] = [
   { key: 'sale-analysis', label: 'Sale Analysis' },
   { key: 'sale-report', label: 'Sale Report' },
@@ -33,6 +38,18 @@ const TABS: { key: ReportTab; label: string; hidden?: boolean }[] = [
   { key: 'vendor-balances', label: 'Vendor Balances' },
   { key: 'customer-balances', label: 'Customer Balances' },
 ];
+
+// Sister reports, shown together in the top bar (per the user, 2026-12-16). Anything not listed
+// stands alone: Payment Trail, Cash Book, Product Ledger, Customer Report, Customer Balances.
+const FAMILIES: ReportTab[][] = [
+  ['sale-analysis', 'sale-report'],
+  ['vendor', 'vendor-balances'],
+  ['business-ledger', 'overall-trail'],
+];
+
+function siblingsOf(tab: ReportTab): ReportTab[] {
+  return FAMILIES.find(f => f.includes(tab)) ?? [tab];
+}
 
 export default function ReportsHubPage() {
   const { state } = useApp();
@@ -59,11 +76,14 @@ export default function ReportsHubPage() {
 
   const activeTabObj = TABS.find(t => t.key === activeTab);
 
-  // Sub-tab switcher — lives in the top header bar next to the page title (AppLayout's
-  // headerAction slot), same treatment as Sale Bill/Sale Return/Receipts/Expenses/Cheque.
-  const tabBar = (
+  // Sister-report switcher — lives in the top header bar next to the page title (AppLayout's
+  // headerAction slot), same treatment as Sale Bill/Sale Return/Receipts/Expenses/Cheque. Only the
+  // open report's family; none at all for a report that stands alone.
+  const family = siblingsOf(activeTab);
+  const barTabs = TABS.filter(tab => !tab.hidden && family.includes(tab.key));
+  const tabBar = barTabs.length > 1 ? (
     <div className="flex flex-wrap gap-1.5" data-no-print>
-      {TABS.filter(tab => !tab.hidden).map(tab => (
+      {barTabs.map(tab => (
         <button
           key={tab.key}
           draggable={true}
@@ -82,10 +102,12 @@ export default function ReportsHubPage() {
         </button>
       ))}
     </div>
-  );
+  ) : undefined;
 
+  // Titled with the report itself: "Payment Trail", not "Reports Hub — Payment Trail".
+  const title = activeTabObj?.label ?? 'Reports';
   return (
-    <AppLayout pageTitle="Reports Hub" subTabTitle={activeTabObj?.label} subTabId={activeTab} headerAction={tabBar}>
+    <AppLayout pageTitle={title} subTabTitle={title} subTabId={activeTab} headerAction={tabBar}>
       <div className="mx-auto" style={{ maxWidth: 1150 }}>
         <div className={`transition-all duration-200 ${tabAnimating ? 'opacity-0 translate-y-2' : 'animate-in fade-in slide-in-from-bottom-3 duration-300'}`}>
           {activeTab === 'sale-analysis' && <SaleAnalysisContent />}
