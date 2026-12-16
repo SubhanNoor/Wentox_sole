@@ -234,7 +234,7 @@ async function ledgerRows(filters = {}) {
        st.from_ba_id AS st_from_ba_id, st.to_ba_id AS st_to_ba_id,
        st_from.name AS st_from_name, st_to.name AS st_to_name,
        st.payment_mode AS st_payment_mode, st.cheque_no AS st_cheque_no,
-       st.cheque_date AS st_cheque_date, st.remarks AS st_remarks,
+       st.cheque_date AS st_cheque_date, st.remarks AS st_remarks, st.bounce_reason AS st_bounce_reason, st.bounce_type AS st_bounce_type,
        sb.bill_id AS sb_inv_no, sb.bill_no AS sb_bill_no,
        -- The number users actually know each document by (2026-09-18): ledgers showed internal ids
        -- ("Sale bill #5026") that SQL Server's identity cache had pushed far past the System No.
@@ -333,7 +333,7 @@ async function ledgerRows(filters = {}) {
      LEFT JOIN dbo.purchases pu     ON le.source_type = 'PURCHASE'        AND pu.purchase_id = le.source_id
      LEFT JOIN dbo.purchase_returns pr ON le.source_type = 'PURCHASE_RETURN' AND pr.return_id = le.source_id
      LEFT JOIN dbo.journal_vouchers jv ON le.source_type = 'JOURNAL_VOUCHER' AND jv.jv_id = le.source_id
-     LEFT JOIN dbo.settlements st   ON le.source_type = 'SETTLEMENT'      AND st.settlement_id = le.source_id
+     LEFT JOIN dbo.settlements st   ON le.source_type IN ('SETTLEMENT','SETTLEMENT_BOUNCE') AND st.settlement_id = le.source_id
      LEFT JOIN dbo.business_accounts st_from ON st_from.ba_id = st.from_ba_id
      LEFT JOIN dbo.business_accounts st_to   ON st_to.ba_id   = st.to_ba_id
      LEFT JOIN dbo.cheque_allocations cal ON le.source_type = 'CHEQUE_ALLOCATION' AND cal.allocation_id = le.source_id
@@ -516,16 +516,17 @@ async function saleAggregateByCustomer(filters = {}) {
   return result.recordset;
 }
 
-// UC-33 Vendor Report — Total Purchase / Purchase Return / Payment Paid (expenses against the
-// vendor's ba_id, PLUS cheque_allocations endorsed straight to the vendor via target_vendor_id —
-// distinct from target_ba_id, which is only set for EXPENSE_PAYMENT allocations, see
-// cheque_allocations' own CK_cheque_allocations_target).
-async function vendorReportRows(filters = {}) {
-  const params = {};
+// UC-33 Vendor Report — Total Purchase / Purchase Return / Payment Paid. Payment Paid is read from
+// the vendor's LEDGER with the Payment Trail's own rules (paymentLinesSql) since 2026-12-15: it
+// used to sum Payment entries + cheques endorsed to the vendor + settlements, and so missed every
+// payment the client makes out of a bank on the Receipt screen ("from Meezan, online into <vendor>")
+// — HAFIZ HARDNER, 1 Nov–15 Dec, showed 130,050 paid against 237,300 on its ledger — and kept
+// counting an issued cheque or a settlement after it bounced.
+async function vendorReportRows(filters = {}, accounts = {}) {
+  const { params: paymentParams, dateWhere: paymentDateWhere } = paymentLineParams(filters, accounts);
+  const params = { ...paymentParams };
   const purchaseDate = [];
   const returnDate = [];
-  const expenseDate = [];
-  const allocDate = [];
 
   if (filters.vendor_id) {
     purchaseDate.push('vendor_id = @vendorId');
@@ -535,19 +536,15 @@ async function vendorReportRows(filters = {}) {
   if (filters.date_from) {
     purchaseDate.push('purchase_date >= @dateFrom');
     returnDate.push('return_date >= @dateFrom');
-    expenseDate.push('expense_date >= @dateFrom');
-    allocDate.push('allocation_date >= @dateFrom');
     params.dateFrom = { type: sql.Date, value: filters.date_from };
   }
   if (filters.date_to) {
     purchaseDate.push('purchase_date <= @dateTo');
     returnDate.push('return_date <= @dateTo');
-    expenseDate.push('expense_date <= @dateTo');
-    allocDate.push('allocation_date <= @dateTo');
     params.dateTo = { type: sql.Date, value: filters.date_to };
   }
-  // Posted-only, same as every other bucket in this query (expenses/allocations/settlements/JVs
-  // below all filter to CONFIRMED/ACTIVE already) — purchases/purchase_returns have no stored
+  // Posted-only, same as every other bucket in this query (Payment Paid reads posted ledger rows,
+  // JVs filter to CONFIRMED) — purchases/purchase_returns have no stored
   // status column (dropped, same as sale_bills/sale_returns), "posted" is derived from
   // ledger_entries existing for the row, so that's what gates them here too. Without this, an
   // unposted purchase inflated "Total Purchase" (and so the vendor's apparent balance) before it
@@ -556,15 +553,6 @@ async function vendorReportRows(filters = {}) {
   returnDate.push("EXISTS (SELECT 1 FROM dbo.ledger_entries le WHERE le.source_type = 'PURCHASE_RETURN' AND le.source_id = ppr.return_id)");
   const purchaseWhere = `WHERE ${purchaseDate.join(' AND ')}`;
   const returnWhere = `WHERE ${returnDate.join(' AND ')}`;
-  const expenseWhere = expenseDate.length ? `WHERE ${expenseDate.join(' AND ')}` : '';
-  const allocWhere = [...allocDate, "disposition_type = 'VENDOR_PAYMENT'", "status = 'ACTIVE'"].join(' AND ');
-  // Direct Settlement (migration 015): a debtor of ours paid this vendor on our behalf. No money
-  // left our cash or bank, but the vendor was paid, so it belongs in "Payment Paid" alongside
-  // expenses and cheque endorsements — otherwise a fully-settled vendor reads as never paid.
-  const settleDate = [];
-  if (filters.date_from) settleDate.push('settlement_date >= @dateFrom');
-  if (filters.date_to) settleDate.push('settlement_date <= @dateTo');
-  const settleWhere = [...settleDate, "status = 'CONFIRMED'"].join(' AND ');
   const jvDate = [];
   if (filters.date_from) jvDate.push('jv_date >= @dateFrom');
   if (filters.date_to) jvDate.push('jv_date <= @dateTo');
@@ -576,8 +564,7 @@ async function vendorReportRows(filters = {}) {
        v.vendor_id, v.ba_id, v.name AS vendor_name,
        ISNULL(p.total_purchase, 0) AS total_purchase,
        ISNULL(pr.total_return, 0) AS total_return,
-       ISNULL(ex.total_expense_payment, 0) + ISNULL(al.total_alloc_payment, 0)
-         + ISNULL(st.total_settled, 0) AS total_payment,
+       ISNULL(pay.total_payment, 0) AS total_payment,
        ISNULL(jv.total_jv, 0) AS total_jv
      FROM dbo.vendors v
      LEFT JOIN (
@@ -587,19 +574,11 @@ async function vendorReportRows(filters = {}) {
        SELECT vendor_id, SUM(total_value) AS total_return FROM dbo.purchase_returns ppr ${returnWhere} GROUP BY vendor_id
      ) pr ON pr.vendor_id = v.vendor_id
      LEFT JOIN (
-       SELECT ba.ba_id, SUM(e.amount) AS total_expense_payment
-       FROM dbo.expenses e JOIN dbo.business_accounts ba ON ba.ba_id = e.ba_id
-       ${expenseWhere ? expenseWhere + " AND e.status = 'CONFIRMED'" : "WHERE e.status = 'CONFIRMED'"}
-       GROUP BY ba.ba_id
-     ) ex ON ex.ba_id = v.ba_id
-     LEFT JOIN (
-       SELECT target_vendor_id, SUM(amount) AS total_alloc_payment
-       FROM dbo.cheque_allocations WHERE ${allocWhere} GROUP BY target_vendor_id
-     ) al ON al.target_vendor_id = v.vendor_id
-     LEFT JOIN (
-       SELECT to_ba_id, SUM(amount) AS total_settled
-       FROM dbo.settlements WHERE ${settleWhere} GROUP BY to_ba_id
-     ) st ON st.to_ba_id = v.ba_id
+       SELECT m.ba_id, SUM(m.amount) AS total_payment
+       FROM (${paymentLinesSql(paymentDateWhere)}
+       ) m
+       GROUP BY m.ba_id
+     ) pay ON pay.ba_id = v.ba_id
      LEFT JOIN (
        SELECT jvl.ba_id, SUM(jvl.credit - jvl.debit) AS total_jv
        FROM dbo.journal_voucher_lines jvl
@@ -613,47 +592,79 @@ async function vendorReportRows(filters = {}) {
   return result.recordset;
 }
 
-// UC-34 Payment Trail — 5 fixed buckets. Vendor payments post against a vendor's OWN business
-// account (created under VENDORS_ACCOUNTS, 200001 — see vendors.service.js), not the separate
-// VENDORS_SUPPLIERS (200002) code, and employee payments post against WORKER_WAGES/
-// SALARIES_PAYABLE (each employee's own ba, per employee_type), not the separate EMPLOYEES
-// (400005) code — so each bucket is defined by which chart accounts real money actually flows
-// through, not by the single reserved code whose NAME matches the bucket label most literally.
-// Direct Settlement (migration 015): a debtor of ours can pay one of these same categories
-// directly (e.g. a customer settling straight with a vendor) — no money moves through our cash or
-// bank, but the vendor/employee/expense head still got paid, so it belongs here alongside expenses
-// exactly the way vendorReportRows() already folds settlements into "Payment Paid" for a vendor.
-// Found live: settlements.service.js#create() lets `to_ba_id` be ANY business account, so a
-// settlement landing on a vendor/employee/expense-head account is reachable today, not a future
-// risk — this was undercounting Payment Trail against what Vendor Report already reported
-// correctly for the very same settlement.
-async function paymentTrailRows(filters = {}) {
-  const expenseConditions = ["e.status = 'CONFIRMED'"];
-  const settlementConditions = ["s.status = 'CONFIRMED'"];
-  const params = {};
+// UC-34 Payment Trail — read from the LEDGER (2026-12-13), not from the Payment and Settlement
+// tables. Found on the client's 1–10 Dec data: Vendors showed 92,300 against 3,342,300 actually
+// paid, and Cash at Banks missed 870,000 moved Meezan → BOP. The client pays in more ways than the
+// Payment screen — a customer's cheque handed to a vendor (Cheque screen), and payments out of a
+// bank entered on the Receipt screen ("received from Meezan, online into <vendor / BOP>") — and
+// every one of those reaches the ledger, so the ledger is where the trail now reads.
+//
+// Money ARRIVING on an account is a debit; what counts as a payment, by source:
+//   EXPENSE, CHEQUE_ALLOCATION, SETTLEMENT, TRANSFER  every debit (payee, endorsee, deposit bank,
+//                                                     settled creditor, transfer target)
+//   RECEIPT   a debit on a non-bank account (paid straight into a vendor's/employee's account), or
+//             on a bank when the payer is itself one of our banks (bank-to-bank). A customer's
+//             own money arriving in our bank is a collection, not a payment, and stays out.
+// Reversals come off again: the credit a bounce/return reversal of a payment, endorsement or
+// deposit puts back on the receiving account, and a settlement's bounce (SETTLEMENT_BOUNCE).
+// Reversal debits, the internal re-credit of a re-used bounced cheque (is_internal), and CHEQUES
+// IN HAND (the drawer a cheque LEAVES, under BANK ACCOUNTS since 038) never count. Left out:
+// sales, purchases and their returns, JVs, wage/salary runs (accruals, not payments), opening
+// balances, stock vouchers and Deposits (manual adjustments against MISC ADJUSTMENTS).
+// The rows above as SQL: one row per payment (amount > 0) or reversal (amount < 0), keyed by the
+// receiving ba_id. Shared by Payment Trail and Vendor Report's Payment Paid (2026-12-15), so the two
+// always count a payment the same way. Needs @chequesBaId and @bankCode; `dateWhere` is either ''
+// or 'AND <conditions on le.entry_date>'.
+function paymentLinesSql(dateWhere) {
+  return `
+       SELECT le.ba_id, le.debit AS amount
+       FROM dbo.ledger_entries le
+       JOIN dbo.business_accounts pl_ba ON pl_ba.ba_id = le.ba_id
+       JOIN dbo.chart_of_accounts pl_ca ON pl_ca.ac_id = pl_ba.ac_id
+       LEFT JOIN dbo.receipts pl_rc ON le.source_type = 'RECEIPT' AND pl_rc.receipt_id = le.source_id
+       LEFT JOIN dbo.business_accounts pl_payer ON pl_payer.ba_id = pl_rc.ba_id
+       LEFT JOIN dbo.chart_of_accounts pl_payer_ca ON pl_payer_ca.ac_id = pl_payer.ac_id
+       WHERE le.debit > 0 AND le.is_internal = 0
+         AND (@chequesBaId IS NULL OR le.ba_id <> @chequesBaId)
+         AND ISNULL(le.narration, '') NOT LIKE '%reversal%'
+         AND (le.source_type IN ('EXPENSE', 'CHEQUE_ALLOCATION', 'SETTLEMENT', 'TRANSFER')
+              OR (le.source_type = 'RECEIPT' AND (pl_ca.code <> @bankCode OR pl_payer_ca.code = @bankCode)))
+         ${dateWhere}
+       UNION ALL
+       SELECT le.ba_id, -le.credit
+       FROM dbo.ledger_entries le
+       WHERE le.credit > 0 AND le.is_internal = 0
+         AND (@chequesBaId IS NULL OR le.ba_id <> @chequesBaId)
+         AND ((le.source_type IN ('EXPENSE', 'CHEQUE_ALLOCATION') AND ISNULL(le.narration, '') LIKE '%reversal%'
+               AND ISNULL(le.narration, '') NOT LIKE 'Bounce reversal undone%')
+              OR le.source_type = 'SETTLEMENT_BOUNCE')
+         ${dateWhere}`;
+}
+
+function paymentLineParams(filters, { chequesInHandBaId = null, bankChartCode }) {
+  const dateConditions = [];
+  const params = {
+    chequesBaId: { type: sql.Int, value: chequesInHandBaId },
+    bankCode: { type: sql.VarChar(20), value: bankChartCode },
+  };
   if (filters.date_from) {
-    expenseConditions.push('e.expense_date >= @dateFrom');
-    settlementConditions.push('s.settlement_date >= @dateFrom');
+    dateConditions.push('le.entry_date >= @dateFrom');
     params.dateFrom = { type: sql.Date, value: filters.date_from };
   }
   if (filters.date_to) {
-    expenseConditions.push('e.expense_date <= @dateTo');
-    settlementConditions.push('s.settlement_date <= @dateTo');
+    dateConditions.push('le.entry_date <= @dateTo');
     params.dateTo = { type: sql.Date, value: filters.date_to };
   }
+  return { params, dateWhere: dateConditions.length ? `AND ${dateConditions.join(' AND ')}` : '' };
+}
 
+async function paymentTrailRows(filters = {}, accounts = {}) {
+  const { params, dateWhere } = paymentLineParams(filters, accounts);
   const result = await query(
-    `SELECT ca.code, ca.name, ca.is_restricted, SUM(combined.amount) AS total
-     FROM (
-       SELECT e.ba_id, e.amount
-       FROM dbo.expenses e
-       WHERE ${expenseConditions.join(' AND ')}
-       UNION ALL
-       SELECT s.to_ba_id AS ba_id, s.amount
-       FROM dbo.settlements s
-       WHERE ${settlementConditions.join(' AND ')}
-     ) combined
-     JOIN dbo.business_accounts ba ON ba.ba_id = combined.ba_id
+    `SELECT ca.code, ca.name, ca.is_restricted, SUM(m.amount) AS total
+     FROM (${paymentLinesSql(dateWhere)}
+     ) m
+     JOIN dbo.business_accounts ba ON ba.ba_id = m.ba_id
      JOIN dbo.chart_of_accounts ca ON ca.ac_id = ba.ac_id
      GROUP BY ca.code, ca.name, ca.is_restricted`,
     params,
@@ -922,7 +933,9 @@ async function cashBookTransactionSides({ date_from, date_to }, { cashAcId, bank
               -- (a) only caught the ones that happened to name a bank; customer -> vendor ones
               -- never showed.
               OR le.source_type IN ('RECEIPT', 'EXPENSE', 'TRANSFER', 'DEPOSIT',
-                                    'CHEQUE_ALLOCATION', 'COMMISSION', 'SETTLEMENT'))
+                                    'CHEQUE_ALLOCATION', 'COMMISSION', 'SETTLEMENT',
+                                    -- 051: a settlement's cheque bouncing restores both parties
+                                    'SETTLEMENT_BOUNCE'))
          -- OPENING is a bookkeeping seed against OPENING BALANCE EQUITY, not money moving between
          -- two parties, and it is posted on the day an account is CREATED — so adding a bank with
          -- a 7,500,000 opening balance would otherwise land a 7,500,000 "transaction" in that
@@ -968,12 +981,14 @@ async function cashBookTransactionSides({ date_from, date_to }, { cashAcId, bank
                                                JOIN dbo.cheques ch3 ON ch3.cheque_id = rc2.cheque_id
                                               WHERE ca.allocation_id = le.source_id)
               WHEN 'SETTLEMENT' THEN (SELECT st.cheque_no FROM dbo.settlements st WHERE st.settlement_id = le.source_id)
+              WHEN 'SETTLEMENT_BOUNCE' THEN (SELECT st.cheque_no FROM dbo.settlements st WHERE st.settlement_id = le.source_id)
             END AS doc_cheque_no,
             CASE le.source_type
               WHEN 'RECEIPT' THEN (SELECT rc.payment_mode FROM dbo.receipts rc WHERE rc.receipt_id = le.source_id)
               WHEN 'EXPENSE' THEN (SELECT ex.payment_mode FROM dbo.expenses ex WHERE ex.expense_id = le.source_id)
               WHEN 'CHEQUE_ALLOCATION' THEN 'CHEQUE'
               WHEN 'SETTLEMENT' THEN (SELECT st.payment_mode FROM dbo.settlements st WHERE st.settlement_id = le.source_id)
+              WHEN 'SETTLEMENT_BOUNCE' THEN 'CHEQUE'
             END AS doc_payment_mode
      FROM money_lines m
      JOIN dbo.ledger_entries le

@@ -9,7 +9,7 @@ async function cleanupFixtures({
   ba_id, customerId, variantId, productId, categoryId, storeId, regionId,
 } = {}) {
   if (settlementId != null) {
-    await query("DELETE FROM dbo.ledger_entries WHERE source_type = 'SETTLEMENT' AND source_id = @id", { id: settlementId });
+    await query("DELETE FROM dbo.ledger_entries WHERE source_type IN ('SETTLEMENT', 'SETTLEMENT_BOUNCE') AND source_id = @id", { id: settlementId });
     await query('DELETE FROM dbo.settlements WHERE settlement_id = @id', { id: settlementId });
   }
   if (expenseId != null) {

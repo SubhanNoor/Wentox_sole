@@ -14,6 +14,17 @@ const receiptVouchersRepository = require('../repositories/receiptVouchers.repos
 const { resolveDateRange } = require('./receipts.service');
 const ApiError = require('../errors/ApiError');
 const { withTransaction } = require('../db/pool');
+const { toISODate, todayISO } = require('../utils/dates');
+
+// A bounced settlement is locked until its bounce is undone: its ledger now holds the bounce pair
+// too, and editing, unposting or deleting it underneath that pair would leave the books stating a
+// reversal of something that no longer exists.
+function assertNotBounced(settlement, action) {
+  if (settlement.bounced_date) {
+    const what = settlement.bounce_type === 'RETURNED' ? 'returned' : 'bounced';
+    throw ApiError.conflict(`This settlement's cheque is marked ${what} — undo the ${what === 'returned' ? 'return' : 'bounce'} before you ${action} it`, 'SETTLEMENT_BOUNCED');
+  }
+}
 
 async function validate(payload, session) {
   if (!payload.settlement_date) throw ApiError.badRequest('settlement_date is required');
@@ -97,6 +108,7 @@ async function update(settlementId, payload, session) {
   if (existing.status === 'CONFIRMED') {
     throw ApiError.conflict('Unpost the settlement before editing', 'POSTED_LOCK');
   }
+  assertNotBounced(existing, 'edit');
   await validate(payload, session);
   const fields = buildFields(payload);
   // A voucher line keeps the voucher's date whatever the entry row sent.
@@ -111,6 +123,7 @@ async function remove(settlementId) {
   if (existing.status === 'CONFIRMED') {
     throw ApiError.conflict('Unpost the settlement before deleting', 'POSTED_LOCK');
   }
+  assertNotBounced(existing, 'delete');
   await repository.remove(settlementId);
   return { ok: true };
 }
@@ -155,6 +168,9 @@ async function unpost(settlementId, userId, session) {
   if (settlement.status !== 'CONFIRMED') {
     throw ApiError.conflict('Settlement is not posted', 'NOT_POSTED');
   }
+  // Checked again inside the transaction by CK_settlements_bounced (a bounced row must stay
+  // CONFIRMED), so a bounce landing between this read and the status flip still fails the unpost.
+  assertNotBounced(settlement, 'unpost');
 
   await withTransaction(async (transaction) => {
     const changed = await repository.setStatus(transaction, settlementId, 'DRAFT', userId);
@@ -165,5 +181,139 @@ async function unpost(settlementId, userId, session) {
   return getById(settlementId);
 }
 
+// ── Cheque bounce (migration 051) ──────────────────────────────────────────────────────────────
+//
+// A settlement's cheque never sat in CHEQUES IN HAND, so the cheque bounce flow cannot reach it.
+// Bouncing one restores BOTH obligations (per the user, 2026-12-11): the debtor owes us again and
+// we owe the creditor again — the mirror of the settlement's own pair, dated the bounce date, under
+// its own source_type SETTLEMENT_BOUNCE. The original pair is never touched.
+//
+// Guarding against the cheque 10948663 double credit (046/047/049) that the cheque flow suffered:
+//   - a bounced settlement is terminal: no edit, unpost, delete or re-use. A cheque presented again
+//     is a NEW settlement or receipt — there is no "re-credit the old one" path at all;
+//   - Undo Bounce deletes the bounce pair instead of posting a re-credit pair, and refuses once the
+//     same cheque has been entered again after the bounce (that would credit the debtor twice);
+//   - every flip is conditional on the state it leaves, so a double click changes nothing twice;
+//   - the Books Check flags a bounced settlement without exactly one bounce pair, and the reverse.
+
+// A DATE column comes back from the driver as UTC midnight — read it in UTC (same as
+// cheques.service.js#isoDay), never through the local-time toISODate.
+function dbDay(value) {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+}
+
+function chequeRef(settlement) {
+  const no = settlement.cheque_no ? String(settlement.cheque_no).trim() : '';
+  return no ? `Cheque #${no}` : 'Cheque';
+}
+
+function chequeSettlements() {
+  return repository.listChequeSettlements();
+}
+
+async function assertBounceable(settlement, bouncedDate, session, mode) {
+  const verb = mode === 'RETURNED' ? 'returned' : 'bounce';
+  await businessAccountsService.assertAccessible(settlement.from_ba_id, session);
+  await businessAccountsService.assertAccessible(settlement.to_ba_id, session);
+  if (settlement.status !== 'CONFIRMED') {
+    throw ApiError.conflict(`Settlement #${settlement.settlement_id} is not posted — only a posted settlement can be ${verb === 'bounce' ? 'bounced' : verb}`, 'NOT_POSTED');
+  }
+  if (settlement.payment_mode !== 'CHEQUE') {
+    throw ApiError.conflict(`Settlement #${settlement.settlement_id} was not paid by cheque`, 'NOT_A_CHEQUE');
+  }
+  if (settlement.bounced_date) {
+    throw ApiError.conflict(`Settlement #${settlement.settlement_id} is already marked ${settlement.bounce_type === 'RETURNED' ? 'returned' : 'bounced'}`, 'SETTLEMENT_ALREADY_BOUNCED');
+  }
+  if (bouncedDate < dbDay(settlement.settlement_date)) {
+    throw ApiError.badRequest(`${verb === 'bounce' ? 'Bounce' : 'Return'} date cannot be before the settlement date (${dbDay(settlement.settlement_date)})`);
+  }
+}
+
+// payload: { bounced_date, reason?, all_lines?, mode? }. all_lines also bounces every other standing
+// line of the same paper cheque (same debtor, same cheque number) — all of them or none, one
+// transaction. mode 'RETURNED' (migration 052): the creditor handed the cheque back for a reason
+// other than a bank bounce — the same postings, labelled returned, and a reason is required (as on
+// an issued cheque's return, the reason is the whole point of telling it apart from a bounce).
+async function bounce(settlementId, payload, userId, session) {
+  const mode = (payload && payload.mode) || 'BOUNCED';
+  if (!['BOUNCED', 'RETURNED'].includes(mode)) throw ApiError.badRequest("mode must be 'BOUNCED' or 'RETURNED'");
+  const label = mode === 'RETURNED' ? 'Return' : 'Bounce';
+  const bouncedDate = payload && payload.bounced_date ? toISODate(payload.bounced_date) : null;
+  if (!bouncedDate) throw ApiError.badRequest(`${label} date is required`);
+  if (bouncedDate > todayISO()) throw ApiError.badRequest(`${label} date cannot be in the future`);
+  const reason = payload.reason && String(payload.reason).trim() ? String(payload.reason).trim() : null;
+  if (mode === 'RETURNED' && !reason) throw ApiError.badRequest('A reason is required to mark a cheque returned');
+
+  const first = await getById(settlementId);
+  const ids = [settlementId];
+  if (payload.all_lines) ids.push(...await repository.findUnbouncedSiblings(first));
+
+  // Every read and check before the transaction: findById runs on the pool, and would wait on the
+  // transaction's own row locks if it ran inside it.
+  const settlements = [];
+  for (const id of ids) {
+    const settlement = id === settlementId ? first : await getById(id);
+    await assertBounceable(settlement, bouncedDate, session, mode);
+    settlements.push(settlement);
+  }
+
+  await withTransaction(async (transaction) => {
+    for (const settlement of settlements) {
+      const claimed = await repository.markBounced(transaction, settlement.settlement_id, { bouncedDate, reason, userId, mode });
+      if (!claimed) {
+        throw ApiError.conflict(`Settlement #${settlement.settlement_id} was changed meanwhile (already bounced/returned or unposted) — reload and try again`, 'SETTLEMENT_ALREADY_BOUNCED');
+      }
+      await repository.insertBounceEntries(transaction, {
+        settlementId: settlement.settlement_id,
+        bouncedDate,
+        fromBaId: settlement.from_ba_id,
+        toBaId: settlement.to_ba_id,
+        fromName: settlement.from_name,
+        toName: settlement.to_name,
+        amount: settlement.amount,
+        chequeRef: chequeRef(settlement),
+        mode,
+      });
+    }
+  });
+
+  return Promise.all(ids.map((id) => getById(id)));
+}
+
+async function undoBounce(settlementId, userId, session) {
+  const settlement = await getById(settlementId);
+  await businessAccountsService.assertAccessible(settlement.from_ba_id, session);
+  await businessAccountsService.assertAccessible(settlement.to_ba_id, session);
+  if (!settlement.bounced_date) {
+    throw ApiError.conflict('This settlement is not marked bounced or returned', 'NOT_BOUNCED');
+  }
+  const what = settlement.bounce_type === 'RETURNED' ? 'return' : 'bounce';
+  const reentries = await repository.findReentries(settlement);
+  if (reentries.length) {
+    const where = reentries.map((r) => `${r.kind} #${r.doc_id}`).join(', ');
+    throw ApiError.conflict(
+      `${chequeRef(settlement)} was entered again after it ${what === 'return' ? 'was returned' : 'bounced'} (${where}). Undoing this ${what} would credit `
+      + `${settlement.from_name} twice for one cheque — remove or bounce that entry first`,
+      'SETTLEMENT_REENTERED',
+    );
+  }
+
+  await withTransaction(async (transaction) => {
+    const cleared = await repository.clearBounced(transaction, settlementId, userId);
+    if (!cleared) throw ApiError.conflict('This settlement is not marked bounced or returned', 'NOT_BOUNCED');
+    const deleted = await repository.deleteBounceEntries(transaction, settlementId);
+    // Exactly one bounce pair is what bounce() writes. Anything else means the books were changed by
+    // other means — stop and leave them for the Books Check rather than guess.
+    if (deleted !== 2) {
+      throw ApiError.conflict(`Expected one bounce posting pair on settlement #${settlementId}, found ${deleted} rows — nothing was changed; see Books Check`, 'BOUNCE_ROWS_MISMATCH');
+    }
+  });
+
+  return getById(settlementId);
+}
+
 // validate/buildFields are also used by receiptVouchers.service.js#saveWithLines.
-module.exports = { list, getById, create, update, remove, post, unpost, validate, buildFields };
+module.exports = {
+  list, getById, create, update, remove, post, unpost, validate, buildFields,
+  chequeSettlements, bounce, undoBounce,
+};

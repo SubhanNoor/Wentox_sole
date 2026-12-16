@@ -44,4 +44,24 @@ module.exports = function register() {
     const session = requireSession();
     return service.unpost(payload.id, session.userId, session);
   }));
+
+  // Cheque Returns screen (migration 051): posted settlements paid by cheque, bounced or not.
+  ipcMain.handle('settlements:cheque-list', wrap(() => {
+    requireSession();
+    return service.chequeSettlements();
+  }));
+
+  // payload: { id, bounced_date, reason?, all_lines?, mode?: 'BOUNCED' | 'RETURNED' } — resolves to
+  // every settlement it bounced/returned. A return requires a reason (migration 052).
+  ipcMain.handle('settlements:bounce', wrap((payload) => {
+    const session = requireSession();
+    return service.bounce(payload.id, payload, session.userId, session);
+  }));
+
+  // Password required: undoing a bounce deletes ledger rows, the same weight as deleting an entry.
+  ipcMain.handle('settlements:undo-bounce', wrap(async (payload) => {
+    const session = requireSession();
+    await authService.verifyPassword(session.userId, payload.password);
+    return service.undoBounce(payload.id, session.userId, session);
+  }));
 };

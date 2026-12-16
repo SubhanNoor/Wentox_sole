@@ -2369,6 +2369,11 @@ export default function ReceiptsPage() {
                               {isEndorsedLine && (
                                 <div className="mt-0.5 text-[11px] font-semibold text-violet-700">
                                   Endorsed → {line.endorse_to_name}
+                                  {line.endorse_bounced_date && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-100 text-rose-700">
+                                      {line.endorse_bounce_type === 'RETURNED' ? 'Returned' : 'Bounced'} {formatDate(toDateInputValue(line.endorse_bounced_date))}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </td>

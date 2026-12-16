@@ -65,7 +65,8 @@ async function listLines(voucherId) {
             ch.cheque_no, ch.cheque_date, ch.cheque_received_date,
             CAST(ch.cheque_status AS VARCHAR(20)) AS cheque_status,
             CAST(NULL AS INT) AS settlement_id, CAST(NULL AS INT) AS endorse_to_ba_id,
-            CAST(NULL AS NVARCHAR(200)) AS endorse_to_name, CAST(NULL AS VARCHAR(50)) AS endorse_to_code
+            CAST(NULL AS NVARCHAR(200)) AS endorse_to_name, CAST(NULL AS VARCHAR(50)) AS endorse_to_code,
+            CAST(NULL AS DATE) AS endorse_bounced_date, CAST(NULL AS VARCHAR(10)) AS endorse_bounce_type
      FROM dbo.receipts r
      JOIN dbo.business_accounts ba ON ba.ba_id = r.ba_id
      LEFT JOIN dbo.customers c ON c.ba_id = r.ba_id
@@ -85,7 +86,8 @@ async function listLines(voucherId) {
             dr.cheque_no, dr.cheque_date, dr.cheque_received_date,
             CAST(NULL AS VARCHAR(20)) AS cheque_status,
             CAST(NULL AS INT) AS settlement_id, CAST(NULL AS INT) AS endorse_to_ba_id,
-            CAST(NULL AS NVARCHAR(200)) AS endorse_to_name, CAST(NULL AS VARCHAR(50)) AS endorse_to_code
+            CAST(NULL AS NVARCHAR(200)) AS endorse_to_name, CAST(NULL AS VARCHAR(50)) AS endorse_to_code,
+            CAST(NULL AS DATE) AS endorse_bounced_date, CAST(NULL AS VARCHAR(10)) AS endorse_bounce_type
      FROM dbo.draft_receipts dr
      JOIN dbo.business_accounts ba ON ba.ba_id = dr.ba_id
      LEFT JOIN dbo.customers c ON c.ba_id = dr.ba_id
@@ -107,7 +109,8 @@ async function listLines(voucherId) {
             s.cheque_no, s.cheque_date, CAST(NULL AS DATE) AS cheque_received_date,
             CAST(NULL AS VARCHAR(20)) AS cheque_status,
             s.settlement_id, s.to_ba_id AS endorse_to_ba_id,
-            t.name AS endorse_to_name, t.code AS endorse_to_code
+            t.name AS endorse_to_name, t.code AS endorse_to_code,
+            s.bounced_date AS endorse_bounced_date, s.bounce_type AS endorse_bounce_type
      FROM dbo.settlements s
      JOIN dbo.business_accounts f ON f.ba_id = s.from_ba_id
      JOIN dbo.business_accounts t ON t.ba_id = s.to_ba_id

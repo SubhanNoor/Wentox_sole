@@ -781,6 +781,20 @@ export interface SettlementRow {
   /** The receipt voucher this endorsement is a line of (migration 041); null = standalone. */
   voucher_id?: number | null;
   voucher_no?: number | null;
+  /** Migration 051: set once the settlement's cheque is marked bounced (both parties restored). */
+  bounced_date?: string | null;
+  bounce_reason?: string | null;
+  /** Migration 052: which it was — set exactly when bounced_date is. */
+  bounce_type?: 'BOUNCED' | 'RETURNED' | null;
+}
+
+export interface SettlementBounceInput {
+  bounced_date: string;
+  reason?: string;
+  /** Also bounce every other standing line of the same cheque (same debtor, same cheque no.). */
+  all_lines?: boolean;
+  /** 'RETURNED' (migration 052): handed back for a reason other than a bank bounce; reason required. */
+  mode?: 'BOUNCED' | 'RETURNED';
 }
 
 export interface SettlementCreateInput {
@@ -1053,6 +1067,9 @@ export interface ReceiptVoucherLineRow extends Omit<ReceiptRow, 'receipt_id'> {
   endorse_to_ba_id?: number | null;
   endorse_to_name?: string | null;
   endorse_to_code?: string | null;
+  /** Migration 051: the endorsed cheque bounced on this date (marked on Cheque Returns). */
+  endorse_bounced_date?: string | null;
+  endorse_bounce_type?: 'BOUNCED' | 'RETURNED' | null;
 }
 
 /** A whole receipt voucher saved at once (receipt-vouchers:saveWithLines, 2026-11-11). An existing
@@ -2323,6 +2340,9 @@ declare global {
         remove: (payload: { id: number; password: string }) => Promise<ApiResult<{ ok: true }>>;
         post: (payload: { id: number }) => Promise<ApiResult<SettlementRow>>;
         unpost: (payload: { id: number }) => Promise<ApiResult<SettlementRow>>;
+        'cheque-list': () => Promise<ApiResult<SettlementRow[]>>;
+        bounce: (payload: { id: number } & SettlementBounceInput) => Promise<ApiResult<SettlementRow[]>>;
+        'undo-bounce': (payload: { id: number; password: string }) => Promise<ApiResult<SettlementRow>>;
       };
       transfers: {
         list: (payload?: TransferListFilters) => Promise<ApiResult<TransferRow[]>>;
@@ -3249,8 +3269,18 @@ function normalizeDepositRow<T extends { deposit_date: string }>(row: T): T {
   return { ...row, deposit_date: normalizeDate(row.deposit_date) };
 }
 
-function normalizeSettlementRow<T extends { settlement_date: string }>(row: T): T {
-  return { ...row, settlement_date: normalizeDate(row.settlement_date) };
+function normalizeSettlementRow<T extends { settlement_date: string; bounced_date?: string | null }>(row: T): T {
+  return {
+    ...row,
+    settlement_date: normalizeDate(row.settlement_date),
+    ...(row.bounced_date ? { bounced_date: normalizeDate(row.bounced_date) } : {}),
+  };
+}
+
+// The Cheque Returns list compares and prints the cheque's due date too.
+function normalizeChequeSettlementRow<T extends { settlement_date: string; cheque_date?: string | null; bounced_date?: string | null }>(row: T): T {
+  const base = normalizeSettlementRow(row);
+  return row.cheque_date ? { ...base, cheque_date: normalizeDate(row.cheque_date) } : base;
 }
 
 function normalizeJvRow<T extends { jv_date: string }>(row: T): T {
@@ -3368,7 +3398,15 @@ export const settlements = {
   post: (id: number) =>
     window.api ? window.api.settlements.post({ id }).then(r => mapResult(r, normalizeSettlementRow)) : Promise.resolve(NO_BRIDGE),
   unpost: (id: number) =>
-    window.api ? window.api.settlements.unpost({ id }).then(r => mapResult(r, normalizeSettlementRow)) : Promise.resolve(NO_BRIDGE)
+    window.api ? window.api.settlements.unpost({ id }).then(r => mapResult(r, normalizeSettlementRow)) : Promise.resolve(NO_BRIDGE),
+  /** Posted settlements paid by cheque, bounced or not — the Cheque Returns screen's third source. */
+  chequeList: () =>
+    window.api ? window.api.settlements['cheque-list']().then(r => mapResult(r, rows => rows.map(normalizeChequeSettlementRow))) : Promise.resolve(NO_BRIDGE),
+  /** Resolves to every settlement bounced (more than one with all_lines). */
+  bounce: (id: number, payload: SettlementBounceInput) =>
+    window.api ? window.api.settlements.bounce({ id, ...payload }).then(r => mapResult(r, rows => rows.map(normalizeChequeSettlementRow))) : Promise.resolve(NO_BRIDGE),
+  undoBounce: (id: number, password: string) =>
+    window.api ? window.api.settlements['undo-bounce']({ id, password }).then(r => mapResult(r, normalizeChequeSettlementRow)) : Promise.resolve(NO_BRIDGE),
 };
 
 export const transfers = {

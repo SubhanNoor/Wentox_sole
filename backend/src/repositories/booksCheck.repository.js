@@ -101,6 +101,21 @@ async function doublePostings() {
      SELECT 'Deposit posted twice', source_id FROM dbo.ledger_entries
        WHERE source_type = 'DEPOSIT' GROUP BY source_id HAVING COUNT(*) > 2
      UNION ALL
+     -- Migration 051: a bounced settlement carries exactly one bounce pair, and only a bounced one
+     -- carries any. Either way round is the double credit a cheque bounce once suffered (046/047).
+     SELECT 'Settlement bounce posted twice', source_id FROM dbo.ledger_entries
+       WHERE source_type = 'SETTLEMENT_BOUNCE' GROUP BY source_id HAVING COUNT(*) > 2
+     UNION ALL
+     SELECT 'Bounced settlement without its bounce posting', st.settlement_id FROM dbo.settlements st
+       WHERE st.bounced_date IS NOT NULL
+         AND (SELECT COUNT(*) FROM dbo.ledger_entries le
+               WHERE le.source_type = 'SETTLEMENT_BOUNCE' AND le.source_id = st.settlement_id) < 2
+     UNION ALL
+     SELECT 'Bounce posting on a settlement not bounced', le.source_id FROM dbo.ledger_entries le
+       LEFT JOIN dbo.settlements st ON st.settlement_id = le.source_id
+       WHERE le.source_type = 'SETTLEMENT_BOUNCE' AND (st.settlement_id IS NULL OR st.bounced_date IS NULL)
+       GROUP BY le.source_id
+     UNION ALL
      SELECT 'Journal voucher posted twice', le.source_id FROM dbo.ledger_entries le
        JOIN (SELECT jv_id, COUNT(*) AS lines FROM dbo.journal_voucher_lines GROUP BY jv_id) l ON l.jv_id = le.source_id
        WHERE le.source_type = 'JOURNAL_VOUCHER' GROUP BY le.source_id, l.lines HAVING COUNT(*) > l.lines

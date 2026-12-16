@@ -365,6 +365,24 @@ function formatLedgerRow(r, viewedBaId) {
       narration = parts.join(' — ');
       break;
     }
+    // Migration 051: the reversal of a settlement whose cheque bounced. Its own Type, so a ledger
+    // never reads it as one more settlement, and it names the other side like the settlement does.
+    case 'SETTLEMENT_BOUNCE': {
+      // Migration 052: a return posts the same rows; bounce_type says which it was.
+      const returned = r.st_bounce_type === 'RETURNED';
+      type = returned ? 'Settlement Returned' : 'Settlement Bounced';
+      const verb = returned ? 'Returned' : 'Bounced';
+      const isDebtor = r.ba_id != null && r.st_from_ba_id === r.ba_id;
+      const other = isDebtor ? r.st_to_name : r.st_from_name;
+      const cheque = paymentNarration('Cheque', r.st_cheque_no, r.st_cheque_date);
+      const parts = [other
+        ? (isDebtor ? `${verb} — settlement to ${other} reversed` : `${verb} — settlement by ${other} reversed`)
+        : `Settlement #${r.source_id} ${verb.toLowerCase()}`];
+      if (cheque) parts.push(cheque);
+      if (r.st_bounce_reason) parts.push(r.st_bounce_reason);
+      narration = parts.join(' — ');
+      break;
+    }
     // The stored narration is the line's narration (else the header reason) and stands as-is.
     // Rows posted before 2026-12-09 still carry a "Journal Voucher #N — " prefix that repeats the
     // Type/Inv No columns (and N was the internal jv_id, not voucher_no) — stripped here so old and
@@ -603,7 +621,7 @@ async function saleReport(filters = {}) {
 async function vendorReport(filters = {}) {
   const range = resolveDateRange(filters);
   const [rows, balances] = await Promise.all([
-    repository.vendorReportRows({ vendor_id: filters.vendor_id, ...range }),
+    repository.vendorReportRows({ vendor_id: filters.vendor_id, ...range }, await paymentLineAccounts()),
     partyBalances(range),
   ]);
   return rows.map((r) => {
@@ -628,6 +646,13 @@ async function vendorReport(filters = {}) {
 // reserved codes). The two restricted buckets (Cash at Banks, Directors Drawings — is_restricted
 // in chart_of_accounts, TASK-14/§8) are hidden entirely for non-ADMIN sessions, and the grand
 // total for a non-ADMIN session excludes them too.
+// What reports.repository.js#paymentLinesSql needs: CHEQUES IN HAND (where a cheque leaves FROM,
+// never a payee) and the BANK ACCOUNTS chart code (to tell a bank-to-bank receipt from a collection).
+async function paymentLineAccounts() {
+  const chequesInHand = await businessAccountsService.getChequesInHandAccount();
+  return { chequesInHandBaId: chequesInHand ? chequesInHand.ba_id : null, bankChartCode: CODES.BANK_ACCOUNTS };
+}
+
 const PAYMENT_TRAIL_BUCKETS = [
   { key: 'business_running_expenses', label: 'Business Running Expenses', codes: [CODES.BUSINESS_RUNNING_EXPENSES], restricted: false },
   { key: 'cash_at_banks', label: 'Cash at Banks', codes: [CODES.BANK_ACCOUNTS], restricted: true },
@@ -637,7 +662,7 @@ const PAYMENT_TRAIL_BUCKETS = [
 ];
 
 async function paymentTrail(filters = {}, session) {
-  const rows = await repository.paymentTrailRows(resolveDateRange(filters));
+  const rows = await repository.paymentTrailRows(resolveDateRange(filters), await paymentLineAccounts());
   const byCode = new Map(rows.map((r) => [r.code, Number(r.total)]));
   const isAdmin = session?.role === 'ADMIN';
 
