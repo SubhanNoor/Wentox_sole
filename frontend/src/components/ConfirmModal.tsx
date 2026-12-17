@@ -22,6 +22,8 @@ interface ConfirmModalProps {
   onCancel: () => void;
   /** Disables the confirm button while the action is in flight, so it can't be double-fired. */
   busy?: boolean;
+  /** An optional third choice, shown between Cancel and the confirm button. */
+  extra?: { label: string; onClick: () => void };
 }
 
 export default function ConfirmModal({
@@ -33,6 +35,7 @@ export default function ConfirmModal({
   onConfirm,
   onCancel,
   busy = false,
+  extra,
 }: ConfirmModalProps) {
   // G-07 (changes-14-09-26.md): Escape closes the topmost dialog, one layer at a time — see the
   // hook's own comment for why this replaced an onKeyDown-on-the-wrapper-div handler.
@@ -82,6 +85,17 @@ export default function ConfirmModal({
           >
             {cancelLabel}
           </button>
+          {extra && (
+            <button
+              type="button"
+              onClick={extra.onClick}
+              disabled={busy}
+              className="px-3 py-1.5 rounded-lg text-sm border text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              style={{ borderColor: 'var(--border-color)' }}
+            >
+              {extra.label}
+            </button>
+          )}
           <button
             type="button"
             onClick={onConfirm}

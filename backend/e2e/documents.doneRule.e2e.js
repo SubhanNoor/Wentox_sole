@@ -179,6 +179,9 @@ async function doneRule(t, { open, old, read, enterSaves }) {
   // Half-typed new line, then Done: thrown away.
   await radio(1).check();
   await h.click(page, 'New');
+  // The fixture is dated in the past, so adding to it asks first (2026-12-16) — add to it.
+  const addToOlder = page.getByRole('button', { name: /^Add to #/ });
+  if (await addToOlder.isVisible()) { await addToOlder.click(); await page.waitForTimeout(300); }
   await (await field(page, '')).fill('4321');
   await h.click(page, 'Done');
   await page.waitForTimeout(1000);

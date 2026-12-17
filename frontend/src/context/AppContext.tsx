@@ -884,7 +884,9 @@ type Action =
 
   // Cross-page/cross-restart form draft persistence (usePersistentField) — see State.pageDrafts.
   | { type: 'SET_PAGE_DRAFT_FIELD'; page: string; field: string; value: unknown }
-  | { type: 'CLEAR_PAGE_DRAFT'; page: string };
+  | { type: 'CLEAR_PAGE_DRAFT'; page: string }
+  // Another window saved its drafts: take its copy, so this window's own next save can't undo it.
+  | { type: 'SYNC_PAGE_DRAFTS'; drafts: Record<string, Record<string, unknown>> };
 
 // localStorage survives an app restart (Electron's renderer persists it to disk on its own — no
 // backend/IPC needed), so this is the one thing that makes page drafts restart-proof rather than
@@ -899,12 +901,22 @@ function loadPageDrafts(): Record<string, Record<string, unknown>> {
     return {};
   }
 }
-function savePageDrafts(drafts: Record<string, Record<string, unknown>>) {
+// Saves ONE page's draft (undefined deletes it), merged into what is in storage right now — never
+// this window's whole in-memory copy. Every window loads the drafts once when it opens; writing the
+// whole copy back let a window opened earlier (Receipts, say) put back a Payments draft that the
+// Payments window had since cleared by posting, so Payments reopened on the posted voucher, or on
+// an old voucher under a stale date (reported by the client, 2026-12-09/16). Returns the merged
+// drafts, which become this window's copy too.
+function savePageDraft(page: string, draft: Record<string, unknown> | undefined) {
+  const drafts = loadPageDrafts();
+  if (draft === undefined) delete drafts[page];
+  else drafts[page] = draft;
   try {
     localStorage.setItem(PAGE_DRAFTS_STORAGE_KEY, JSON.stringify(drafts));
   } catch {
     // Storage full/unavailable — drafts just stop persisting, nothing to crash over.
   }
+  return drafts;
 }
 
 const initialState: State = {
@@ -1277,20 +1289,15 @@ function reducer(state: State, action: Action): State {
       return { ...state, settings: action.settings };
 
     case 'SET_PAGE_DRAFT_FIELD': {
-      const nextDrafts = {
-        ...state.pageDrafts,
-        [action.page]: { ...state.pageDrafts[action.page], [action.field]: action.value },
-      };
-      savePageDrafts(nextDrafts);
+      const nextDrafts = savePageDraft(action.page, { ...state.pageDrafts[action.page], [action.field]: action.value });
       return { ...state, pageDrafts: nextDrafts };
     }
     case 'CLEAR_PAGE_DRAFT': {
-      if (!(action.page in state.pageDrafts)) return state;
-      const nextDrafts = { ...state.pageDrafts };
-      delete nextDrafts[action.page];
-      savePageDrafts(nextDrafts);
+      const nextDrafts = savePageDraft(action.page, undefined);
       return { ...state, pageDrafts: nextDrafts };
     }
+    case 'SYNC_PAGE_DRAFTS':
+      return { ...state, pageDrafts: action.drafts };
 
     default:
       return state;
@@ -1308,6 +1315,15 @@ const AppContext = createContext<ContextType | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
+
+  // Picks up drafts another window saved (the storage event fires only in the OTHER windows).
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === PAGE_DRAFTS_STORAGE_KEY) dispatch({ type: 'SYNC_PAGE_DRAFTS', drafts: loadPageDrafts() });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   // Multi-window support: session is one shared in-memory value for the whole Electron process
   // (backend/src/ipc/session.js), not per-window, so a freshly opened window (windows:open,

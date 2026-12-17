@@ -25,6 +25,7 @@ import { useEscapeToClose } from '@/hooks/useEscapeToClose';
 import { useDataVersion } from '@/hooks/useDataVersion';
 import { amountToDebitCredit, debitCreditToAmount } from '@/lib/journalVoucherMath';
 import { useScrollLinesToEnd } from '@/hooks/useScrollLinesToEnd';
+import { useOlderVoucherCheck } from '@/hooks/useOlderVoucherCheck';
 
 /**
  * Journal Voucher — a real multi-line double-entry journal (legacy "Journal Entry" screen): N
@@ -295,7 +296,8 @@ export default function JournalVoucherPage() {
   //
   // `!isPosted` is the guard that replaces the old `mode === 'edit'`: a posted voucher takes no
   // new lines, it has to be unposted first.
-  const handleNew = () => {
+  const olderVoucherCheck = useOlderVoucherCheck();
+  const handleNew = async () => {
     // "Is there a voucher on screen to add a line TO?" — a saved one (jvId), or an unsaved new one
     // the user has already started typing (lines). The guard was `jvId != null` alone until
     // 2026-09-24, which quietly made Detail+New DESTRUCTIVE while building a new voucher: three
@@ -304,6 +306,13 @@ export default function JournalVoucherPage() {
     // click new it creates a new voucher instead adding row".
     const voucherOnScreen = !awaitingNew && !isPosted && (jvId != null || lines.length > 0);
     if (editScope === 'detail' && voucherOnScreen) {
+      // Adding lines to a SAVED voucher from an earlier day: ask first — the lines take its date
+      // (2026-12-16, see useOlderVoucherCheck). "New voucher for today" starts a whole new one.
+      if (jvId != null && voucherNo != null) {
+        const choice = await olderVoucherCheck.ask({ id: jvId, no: voucherNo, date });
+        if (choice === 'cancel') return;
+        if (choice === 'new') { resetToNewVoucher(); return; }
+      }
       // Only a SAVED voucher needs unlocking; an unsaved new one already has both halves open, and
       // flipping it to 'edit' would lock its header mid-entry (same reasoning as beginDetailEdit).
       if (jvId != null) {
@@ -1022,6 +1031,7 @@ const nextJvNoPreview = useMemo(
     <AppLayout pageTitle="Journal Voucher" headerAction={tabBar}>
       <div className="mx-auto relative" style={{ maxWidth: 1200 }} {...autoEditScope}>
 
+        {olderVoucherCheck.modal}
         <PasswordPromptModal
           isOpen={isPasswordModalOpen}
           onClose={() => { setIsPasswordModalOpen(false); pendingDeleteJvId.current = null; setEmptyingViaLastRow(false); }}
@@ -1095,7 +1105,7 @@ const nextJvNoPreview = useMemo(
             /* New works from either view (it used to be disabled on Posted, which greyed it out right
                after posting a document that stays on screen — 2026-09-30). A blank document returns the
                dropdown to Unposted inside handleNew, same as Receipts/Expenses. */
-            newAction={{ onClick: () => { handleNew(); markNewClicked(); }, ref: newButtonRef }}
+            newAction={{ onClick: async () => { await handleNew(); markNewClicked(); }, ref: newButtonRef }}
             remove={{
               onClick: handleDeleteAction,
               disabled: jvId == null || isPosted,

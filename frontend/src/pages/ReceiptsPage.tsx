@@ -13,6 +13,7 @@ import { focusFirstField, focusNextField } from '@/lib/fieldNav';
 import { useHeldKey } from '@/hooks/useHeldKey';
 import { usePersistentField, useClearPageDraft, useNewDocGate } from '@/hooks/usePersistentField';
 import { useBrowseFilterFollowsDocument } from '@/hooks/useBrowseFilterFollowsDocument';
+import { useOlderVoucherCheck, localToday } from '@/hooks/useOlderVoucherCheck';
 import { useLatestOnly } from '@/hooks/useLatestOnly';
 import { ChevronDown } from 'lucide-react';
 import WeeklyReceiptsTab from '@/components/WeeklyReceiptsTab';
@@ -324,6 +325,18 @@ export default function ReceiptsPage() {
   useBrowseFilterFollowsDocument(voucher?.voucher_id, voucher?.status === 'POSTED', setNavFilter);
   const [voucherRemarks, setVoucherRemarks] = usePersistentField('receipts', 'voucherRemarks', '');
   const [voucherBusy, setVoucherBusy] = useState(false);
+  const olderVoucherCheck = useOlderVoucherCheck();
+  // Before a NEW line goes into the voucher on screen: if that voucher is from an earlier day, ask
+  // (see useOlderVoucherCheck). Returns the voucher to save into — null means "create one", dated
+  // `newDate` — or undefined when the operator cancelled.
+  const pickVoucherForNewLine = async () => {
+    const choice = voucher
+      ? await olderVoucherCheck.ask({ id: voucher.voucher_id, no: voucher.voucher_no, date: voucher.voucher_date })
+      : 'add';
+    if (choice === 'cancel') return undefined;
+    if (choice === 'new') return { voucher: null, newDate: localToday(), newRemarks: undefined, fresh: true };
+    return { voucher, newDate: date, newRemarks: voucherRemarks.trim() || undefined, fresh: false };
+  };
   // Action stored WITH the result, not inferred from it: when every line fails, both `posted` and
   // `unposted` come back empty and inference picks the wrong verb — the bug this replaces, which
   // said "could not be posted" after an Unpost.
@@ -739,17 +752,24 @@ export default function ReceiptsPage() {
     if (!editing) {
       // Same backstop and lazy voucher creation as an ordinary line in handleDone.
       if (!openVoucher && !hasClickedNew) { setErrorMsg('Click New Voucher to start a voucher first.'); return; }
+      if (openVoucher && isHeaderEditing) { setErrorMsg('Finish the header edit first (Update or Cancel), then add the entry.'); return; }
+      const target = await pickVoucherForNewLine();
+      if (!target) return;
+      openVoucher = target.voucher;
       if (!openVoucher) {
-        const created = await api.receiptVouchers.create({ voucher_date: date, remarks: voucherRemarks.trim() || undefined });
+        const created = await api.receiptVouchers.create({ voucher_date: target.newDate, remarks: target.newRemarks });
         if (!created.ok) { fail('Failed to open voucher: ' + created.error.message); return; }
         openVoucher = created.data;
+        if (target.fresh) { setDate(target.newDate); setVoucherRemarks(''); }
       }
     }
     if (!openVoucher) return;
 
+    // Like every other line, an endorsed entry takes its VOUCHER's date — not the header field's
+    // stored value, which can be a different day (2026-12-16).
     const result = editing
-      ? await api.settlements.update(receiptId, payload)
-      : await api.settlements.create({ ...payload, voucher_id: openVoucher.voucher_id });
+      ? await api.settlements.update(receiptId, { ...payload, settlement_date: openVoucher.voucher_date })
+      : await api.settlements.create({ ...payload, settlement_date: openVoucher.voucher_date, voucher_id: openVoucher.voucher_id });
     if (!result.ok) { fail('Failed to save endorsed entry: ' + result.error.message); return; }
 
     refreshAllVouchers();
@@ -830,11 +850,20 @@ export default function ReceiptsPage() {
 
     // Backstop for the awaitingNew lock — a new voucher (and its number) only after New.
     if (!voucher && !hasClickedNew) { setErrorMsg('Click New Voucher to start a voucher first.'); return; }
-    let openVoucher = voucher;
+    // An entry takes its VOUCHER's date, so never save one while the header shows another date
+    // mid-edit (2026-12-16).
+    if (voucher && isHeaderEditing) { setErrorMsg('Finish the header edit first (Update or Cancel), then add the entry.'); return; }
+    const isNewLine = !(mode === 'edit' && receiptId != null && entryIsDraft);
+    const target = isNewLine
+      ? await pickVoucherForNewLine()
+      : { voucher, newDate: date, newRemarks: voucherRemarks.trim() || undefined, fresh: false };
+    if (!target) return;
+    let openVoucher = target.voucher;
     if (!openVoucher) {
-      const created = await api.receiptVouchers.create({ voucher_date: date, remarks: voucherRemarks.trim() || undefined });
+      const created = await api.receiptVouchers.create({ voucher_date: target.newDate, remarks: target.newRemarks });
       if (!created.ok) { fail('Failed to open voucher: ' + created.error.message); return; }
       openVoucher = created.data;
+      if (target.fresh) { setDate(target.newDate); setVoucherRemarks(''); }
     }
 
     // Every line carries the voucher's own date, not whatever the entry row happens to hold — the
@@ -913,12 +942,8 @@ export default function ReceiptsPage() {
     else fail('Failed to reload voucher: ' + res.error.message);
   };
 
-  // Restores the open voucher once, on mount, from openVoucherId (see its own comment above) — the
-  // permanent fix for entries disappearing after switching pages and back.
-  useEffect(() => {
-    if (openVoucherId != null) refreshVoucher(openVoucherId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Restoring the open voucher on mount is part of the one opening step further down (see
+  // didAutoOpenRef), not an effect of its own: the two used to race, and whichever finished last won.
 
   // RJ-03: post every line of the voucher in one action.
   //
@@ -1392,11 +1417,25 @@ export default function ReceiptsPage() {
   // resets this to false; only the New Voucher button's own onClick sets it true, right after
   // calling `startNewVoucher()` (which itself calls `handleNew()`).
   // (hasClickedNew/hasPageDraftAtMount come from useNewDocGate, declared right after `mode`.)
+  //
+  // ONE opening step (2026-12-16). It used to be two effects running side by side — this one and a
+  // separate "re-fetch openVoucherId" — and whichever answer came back last won, so the page could
+  // land on a voucher the dropdown didn't describe. The remembered voucher now comes back only with
+  // genuine unsaved typing for it, and only while it is still unposted: a posted (or deleted) one is
+  // dropped, and the page opens by the normal rule — newest unposted, else a blank form with no No.
+  // (the client found a posted voucher, and an old voucher under a newer date, left on screen).
   const didAutoOpenRef = useRef(false);
   useEffect(() => {
-    if (hasPageDraftAtMount || didAutoOpenRef.current) return;
+    if (didAutoOpenRef.current) return;
     didAutoOpenRef.current = true;
-    handleNavFilterChange('unposted', { auto: true });
+    (async () => {
+      if (hasPageDraftAtMount) {
+        if (openVoucherId == null) return; // typing on a voucher not created yet — keep it as it is
+        const res = await api.receiptVouchers.get(openVoucherId);
+        if (res.ok && res.data.status !== 'POSTED') { setVoucher(res.data); return; }
+      }
+      await handleNavFilterChange('unposted', { auto: true });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2512,6 +2551,7 @@ export default function ReceiptsPage() {
 
       </div>
 
+      {olderVoucherCheck.modal}
       <ConfirmModal
         isOpen={duplicateCheque != null}
         title="Cheque already entered"

@@ -14,6 +14,7 @@ import type {
 import { focusNextField } from '@/lib/fieldNav';
 import { usePersistentField, useClearPageDraft, useNewDocGate } from '@/hooks/usePersistentField';
 import { useBrowseFilterFollowsDocument } from '@/hooks/useBrowseFilterFollowsDocument';
+import { useOlderVoucherCheck, localToday } from '@/hooks/useOlderVoucherCheck';
 import { useLatestOnly } from '@/hooks/useLatestOnly';
 import { ChevronDown } from 'lucide-react';
 import PasswordPromptModal from '@/components/PasswordPromptModal';
@@ -244,6 +245,7 @@ export default function ExpensesPage() {
   useBrowseFilterFollowsDocument(voucher?.voucher_id, voucher?.status === 'POSTED', setNavFilter);
   const [voucherRemarks, setVoucherRemarks] = usePersistentField('expenses', 'voucherRemarks', '');
   const [voucherBusy, setVoucherBusy] = useState(false);
+  const olderVoucherCheck = useOlderVoucherCheck();
   // The ACTION is stored with the result, not inferred from it. When every line fails, both the
   // `posted` and `unposted` arrays come back empty, so inferring picks the wrong verb — which is
   // exactly the bug this replaces ("could not be posted" shown after pressing Unpost).
@@ -322,12 +324,8 @@ export default function ExpensesPage() {
     else fail('Failed to reload voucher: ' + res.error.message);
   };
 
-  // Restores the open voucher once, on mount, from openVoucherId (see its own comment above) — the
-  // permanent fix for entries disappearing after switching pages and back.
-  useEffect(() => {
-    if (openVoucherId != null) refreshVoucher(openVoucherId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Restoring the open voucher on mount is part of the one opening step further down (see
+  // didAutoOpenRef), not an effect of its own: the two used to race, and whichever finished last won.
 
   // CHEQUE_ISSUED stays bank-only: an issued cheque is drawn on a real bank's cheque book, so a
   // non-bank account has no meaning there (the backend enforces the same rule).
@@ -678,11 +676,25 @@ export default function ExpensesPage() {
 
     // Backstop for the awaitingNew lock — a new voucher (and its number) only after New.
     if (!voucher && !hasClickedNew) { setErrorMsg('Click New Voucher to start a voucher first.'); return false; }
-    let openVoucher = voucher;
+    // An entry takes its VOUCHER's date, so it may never be saved while the header shows another
+    // date mid-edit (2026-12-16: the client saw 9 Dec in the header over a 7 Dec voucher).
+    if (voucher && isHeaderEditing) { setErrorMsg('Finish the header edit first (Update or Cancel), then add the entry.'); return false; }
+    const isNewLine = !(mode === 'edit' && expenseId != null && entryIsDraft);
+    const choice = isNewLine && voucher
+      ? await olderVoucherCheck.ask({ id: voucher.voucher_id, no: voucher.voucher_no, date: voucher.voucher_date })
+      : 'add';
+    if (choice === 'cancel') return false;
+    let openVoucher = choice === 'new' ? null : voucher;
     if (!openVoucher) {
-      const created = await api.expenseVouchers.create({ voucher_date: date, remarks: voucherRemarks.trim() || undefined });
+      // "New voucher for today" from the older-voucher question: dated today, its own remarks.
+      const voucherDate = choice === 'new' ? localToday() : date;
+      const created = await api.expenseVouchers.create({
+        voucher_date: voucherDate,
+        remarks: choice === 'new' ? undefined : (voucherRemarks.trim() || undefined),
+      });
       if (!created.ok) { fail('Failed to open voucher: ' + created.error.message); return false; }
       openVoucher = created.data;
+      if (choice === 'new') { setDate(voucherDate); setVoucherRemarks(''); }
     }
 
     // Every line carries the voucher's own date — the header owns the date on this screen.
@@ -1025,11 +1037,25 @@ export default function ExpensesPage() {
   // to false; only the New Voucher button's own onClick sets it true, right after calling
   // `startNewVoucher()` (which itself calls `handleNew()`).
   // (hasClickedNew/hasPageDraftAtMount come from useNewDocGate, declared right after `mode`.)
+  //
+  // ONE opening step (2026-12-16). It used to be two effects running side by side — this one and a
+  // separate "re-fetch openVoucherId" — and whichever answer came back last won, so the page could
+  // land on a voucher the dropdown didn't describe. The remembered voucher now comes back only with
+  // genuine unsaved typing for it, and only while it is still unposted: a posted (or deleted) one is
+  // dropped, and the page opens by the normal rule — newest unposted, else a blank form with no No.
+  // (the client found a posted voucher, and an old voucher under a newer date, left on screen).
   const didAutoOpenRef = useRef(false);
   useEffect(() => {
-    if (hasPageDraftAtMount || didAutoOpenRef.current) return;
+    if (didAutoOpenRef.current) return;
     didAutoOpenRef.current = true;
-    handleNavFilterChange('unposted', { auto: true });
+    (async () => {
+      if (hasPageDraftAtMount) {
+        if (openVoucherId == null) return; // typing on a voucher not created yet — keep it as it is
+        const res = await api.expenseVouchers.get(openVoucherId);
+        if (res.ok && res.data.status !== 'POSTED') { setVoucher(res.data); return; }
+      }
+      await handleNavFilterChange('unposted', { auto: true });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1662,7 +1688,11 @@ export default function ExpensesPage() {
                         const isSelected = line.draft_id != null && line.draft_id === selectedLineId;
                         return (
                         <tr
-                          key={line.expense_id}
+                          // An unposted line has no expense_id yet (it lives in draft_expenses), so
+                          // keying on expense_id alone gave every unposted row the same key — React
+                          // then left old rows on screen after the voucher changed (count 0, totals 0,
+                          // rows still showing; client screenshot 2026-12-16). Same shape as Receipts.
+                          key={line.expense_id != null ? `e${line.expense_id}` : `d${line.draft_id}`}
                           ref={el => { if (line.draft_id != null) rowRefs.current[line.draft_id] = el; }}
                           // A click only SELECTS the row (what Edit/Edit Row act on next), in every
                           // state, and never loads it for editing (standard §5, superseding G-08's
@@ -1780,8 +1810,8 @@ export default function ExpensesPage() {
                         : voucherResult.data.unposted?.length) ? ' — the rest went through' : ''}.
                     </p>
                     <ul className="mt-1.5 space-y-1">
-                      {voucherResult.data.failed.map(f => (
-                        <li key={f.expense_id} className="text-xs text-rose-800">
+                      {voucherResult.data.failed.map((f, i) => (
+                        <li key={`${f.expense_id ?? ''}-${i}`} className="text-xs text-rose-800">
                           <span className="font-semibold">{f.account_name || `#${f.expense_id}`}</span>
                           {' '}({formatCurrency(Number(f.amount))}){' — '}{f.message}
                         </li>
@@ -1808,6 +1838,7 @@ export default function ExpensesPage() {
           endorsement — the money movement belongs to the allocation, not the expense, so undoing
           one without the other would leave the cheque spent against an unposted document. Said
           plainly here rather than done silently. */}
+      {olderVoucherCheck.modal}
       <ConfirmModal
         isOpen={confirmEndorsementUnpost}
         title="This also reverses a cheque endorsement"
