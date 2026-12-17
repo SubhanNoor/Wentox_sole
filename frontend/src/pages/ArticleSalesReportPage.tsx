@@ -1,7 +1,7 @@
 import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Eye } from 'lucide-react';
 import * as api from '@/lib/api';
-import type { ProductRow, ArticleSalesResult } from '@/lib/api';
+import type { ProductRow, ArticleSalesResult, SaleDetailRow, SaleDetailTotals } from '@/lib/api';
 import { exportRowsToExcel } from '@/lib/export';
 import { getTodayDate, getThreeMonthsAgoDate, formatDate } from '@/lib/utils';
 import { ReportPrintPreviewModal } from '@/components/reports/ReportPrintPreviewModal';
@@ -16,6 +16,12 @@ import { useDataVersion } from '@/hooks/useDataVersion';
 import StickyFilter from '@/components/StickyFilter';
 
 const EMPTY: ArticleSalesResult = { groups: [], totals: { cartons: 0, pairs: 0, value: 0 } };
+
+const sumRows = (rows: SaleDetailRow[]): SaleDetailTotals => ({
+  cartons: Math.round(rows.reduce((s, r) => s + r.cartons, 0) * 10) / 10,
+  pairs: rows.reduce((s, r) => s + r.pairs, 0),
+  value: Math.round(rows.reduce((s, r) => s + r.value, 0) * 100) / 100,
+});
 
 const dateSpan = (from: string, to: string) => (from === to ? formatDate(from) : `${formatDate(from)} – ${formatDate(to)}`);
 
@@ -32,6 +38,9 @@ export function ArticleSalesContent() {
   const [articleId, setArticleId] = useState(() => getWindowParam('articleId') || '');
   const [fromDate, setFromDate] = useState(() => getWindowParam('fromDate') || getThreeMonthsAgoDate());
   const [toDate, setToDate] = useState(() => getWindowParam('toDate') || getTodayDate());
+  // Customer search (client request, 2026-12-17; the twin of Customer Search's article box): once an
+  // article is picked, narrow it to one customer to check what that customer was charged.
+  const [customerSearch, setCustomerSearch] = useState(() => getWindowParam('customer') || '');
   const [result, setResult] = useState<ArticleSalesResult>(EMPTY);
   const [loading, setLoading] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
@@ -53,6 +62,27 @@ export function ArticleSalesContent() {
   const articleLabel = article ? `${article.code} — ${article.name}` : '';
   const rangeInvalid = !!fromDate && !!toDate && fromDate > toDate;
 
+  // A new article starts with no customer filter (skipped on the first render, so a print-preview
+  // window keeps the customer it was opened with).
+  const prevArticleRef = useRef(articleId);
+  useEffect(() => {
+    if (prevArticleRef.current !== articleId) { prevArticleRef.current = articleId; setCustomerSearch(''); }
+  }, [articleId]);
+
+  // Matches the customer name, case ignored. A price group with no matching row drops out; each
+  // group's subtotal, date span and the report total are of the rows shown.
+  const customerTerm = customerSearch.trim().toLowerCase();
+  const shown = useMemo<ArticleSalesResult>(() => {
+    if (!customerTerm) return result;
+    const groups = result.groups.flatMap((g) => {
+      const rows = g.rows.filter(r => r.customer_name.toLowerCase().includes(customerTerm));
+      if (!rows.length) return [];
+      const dates = rows.map(r => r.date).sort();
+      return [{ ...g, ...sumRows(rows), rows, from_date: dates[0], to_date: dates[dates.length - 1] }];
+    });
+    return { groups, totals: sumRows(groups.flatMap(g => g.rows)) };
+  }, [result, customerTerm]);
+
   const load = useCallback(async () => {
     if (!articleId || rangeInvalid) { setResult(EMPTY); setHasLoadedOnce(false); return; }
     setLoading(true);
@@ -68,7 +98,7 @@ export function ArticleSalesContent() {
   useEffect(() => { load(); }, [load, dataVersion]);
 
   const handleShowPrintPreview = () => {
-    api.openWindow('reports', 'sale-report', { subPage: 'article', articleId, fromDate, toDate, autoPreview: '1' });
+    api.openWindow('reports', 'sale-report', { subPage: 'article', articleId, fromDate, toDate, customer: customerSearch.trim(), autoPreview: '1' });
   };
   useEffect(() => {
     if (isChildWindow() && getWindowParam('autoPreview') === '1' && hasLoadedOnce) setIsPreviewOpen(true);
@@ -77,20 +107,20 @@ export function ArticleSalesContent() {
   const handleExportExcel = () => {
     const headers = ['Date', 'Type', 'Bill No.', 'Customer', 'Color', 'Cartons', 'Pairs', 'Rate', 'Disc %', 'Value'];
     const rows: (string | number)[][] = [];
-    const only = result.groups.length === 1;
-    for (const g of result.groups) {
+    const only = shown.groups.length === 1;
+    for (const g of shown.groups) {
       rows.push([`PRICE ${fmtRate(g.rate)}`, dateSpan(g.from_date, g.to_date), '', '', '', '', '', g.rate, '', '']);
       for (const r of g.rows) {
         rows.push([formatDate(r.date), TYPE_LABEL[r.kind], r.bill_no, r.customer_name, r.color, r.cartons, r.pairs, r.rate, r.discount_percent, r.value]);
       }
       rows.push([only ? 'REPORT TOTAL' : `TOTAL @ ${fmtRate(g.rate)}`, '', '', '', '', g.cartons, g.pairs, '', '', g.value]);
     }
-    if (!only) rows.push(['REPORT TOTAL', '', '', '', '', result.totals.cartons, result.totals.pairs, '', '', result.totals.value]);
+    if (!only) rows.push(['REPORT TOTAL', '', '', '', '', shown.totals.cartons, shown.totals.pairs, '', '', shown.totals.value]);
     exportRowsToExcel(`article-sales-${article?.code || 'report'}`, headers, rows);
   };
 
   const renderDocument = () => {
-    const only = result.groups.length === 1;
+    const only = shown.groups.length === 1;
     return (
       <div className="excel-print-container">
         <SaleDetailDocHeader
@@ -98,10 +128,11 @@ export function ArticleSalesContent() {
           lines={[
             `Article: ${articleLabel}`,
             `Period: ${fromDate ? formatDate(fromDate) : 'Start'} to ${toDate ? formatDate(toDate) : 'End'}`,
+            ...(customerTerm ? [`Customer: ${customerSearch.trim()}`] : []),
             'Grouped by price',
           ]}
         />
-        {result.groups.map((g, gi) => (
+        {shown.groups.map((g, gi) => (
           <Fragment key={g.rate}>
             {/* breakAfter: a real printout never leaves this heading alone at the foot of a page. */}
             <div style={{ fontSize: '11px', fontWeight: 'bold', margin: '0 0 5px 0', color: '#111111', breakAfter: 'avoid', pageBreakAfter: 'avoid' }}>
@@ -117,8 +148,8 @@ export function ArticleSalesContent() {
               </tbody>
               <tfoot>
                 <SaleDetailTotalRow label={only ? 'REPORT TOTAL' : `TOTAL @ ${fmtRate(g.rate)}`} totals={g} />
-                {!only && gi === result.groups.length - 1 && (
-                  <SaleDetailTotalRow label="REPORT TOTAL" totals={result.totals} />
+                {!only && gi === shown.groups.length - 1 && (
+                  <SaleDetailTotalRow label="REPORT TOTAL" totals={shown.totals} />
                 )}
               </tfoot>
             </table>
@@ -136,7 +167,9 @@ export function ArticleSalesContent() {
     ? 'Select an article to see where and at what price it was sold.'
     : rangeInvalid
       ? 'The From date is after the To date.'
-      : errorMsg || 'No sales found for this article in these dates.';
+      : errorMsg || (customerTerm && result.groups.length > 0
+        ? `No sales of this article to a customer matching "${customerSearch.trim()}" in these dates.`
+        : 'No sales found for this article in these dates.');
 
   return (
     <div>
@@ -152,6 +185,19 @@ export function ArticleSalesContent() {
               modalTitle="Select Article"
               inputRef={pickerRef}
             />
+            {articleId && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-slate-500 uppercase">Customer:</label>
+                <input
+                  type="search"
+                  value={customerSearch}
+                  onChange={e => setCustomerSearch(e.target.value)}
+                  placeholder="Customer name..."
+                  className="soleria-input py-1.5 px-3 text-sm w-48"
+                  data-testid="article-sales-customer-search"
+                />
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <label className="text-xs font-semibold text-slate-500 uppercase">From:</label>
               <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="soleria-input py-1.5 px-3 text-sm" />
@@ -173,7 +219,7 @@ export function ArticleSalesContent() {
 
       <LiveReportDocument
         loading={loading && !hasLoadedOnce}
-        empty={!articleId || rangeInvalid || result.groups.length === 0}
+        empty={!articleId || rangeInvalid || shown.groups.length === 0}
         emptyMessage={emptyMessage}
       >
         {renderDocument()}

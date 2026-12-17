@@ -29,6 +29,9 @@ export function CustomerSalesContent() {
   const [customerId, setCustomerId] = useState(() => getWindowParam('customerId') || '');
   const [fromDate, setFromDate] = useState(() => getWindowParam('fromDate') || getThreeMonthsAgoDate());
   const [toDate, setToDate] = useState(() => getWindowParam('toDate') || getTodayDate());
+  // Article search (client request, 2026-12-17): once a customer is picked, narrow the list to one
+  // article to check what that customer was charged for it.
+  const [articleSearch, setArticleSearch] = useState(() => getWindowParam('article') || '');
   const [result, setResult] = useState<CustomerSalesResult>(EMPTY);
   const [loading, setLoading] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
@@ -49,6 +52,30 @@ export function CustomerSalesContent() {
   const customerName = customers.find(c => String(c.customer_id) === customerId)?.name ?? '';
   const rangeInvalid = !!fromDate && !!toDate && fromDate > toDate;
 
+  // A new customer starts with no article filter (skipped on the first render, so a print-preview
+  // window keeps the article it was opened with).
+  const prevCustomerRef = useRef(customerId);
+  useEffect(() => {
+    if (prevCustomerRef.current !== customerId) { prevCustomerRef.current = customerId; setArticleSearch(''); }
+  }, [customerId]);
+
+  // Matches the article code or name, case ignored. A bill's invoice discount belongs to the whole
+  // bill, not to one article, so it is left out while filtering; totals are of the rows shown.
+  const articleTerm = articleSearch.trim().toLowerCase();
+  const shown = useMemo<CustomerSalesResult>(() => {
+    if (!articleTerm) return result;
+    const rows = result.rows.filter(r => r.kind !== 'BILL_DISCOUNT'
+      && `${r.article_code} ${r.article_name}`.toLowerCase().includes(articleTerm));
+    return {
+      rows,
+      totals: {
+        cartons: Math.round(rows.reduce((s, r) => s + r.cartons, 0) * 10) / 10,
+        pairs: rows.reduce((s, r) => s + r.pairs, 0),
+        value: Math.round(rows.reduce((s, r) => s + r.value, 0) * 100) / 100,
+      },
+    };
+  }, [result, articleTerm]);
+
   const load = useCallback(async () => {
     if (!customerId || rangeInvalid) { setResult(EMPTY); setHasLoadedOnce(false); return; }
     setLoading(true);
@@ -65,7 +92,7 @@ export function CustomerSalesContent() {
 
   // "Show Print Preview" opens a new window on this same report, straight into the preview.
   const handleShowPrintPreview = () => {
-    api.openWindow('reports', 'sale-report', { subPage: 'customer', customerId, fromDate, toDate, autoPreview: '1' });
+    api.openWindow('reports', 'sale-report', { subPage: 'customer', customerId, fromDate, toDate, article: articleSearch.trim(), autoPreview: '1' });
   };
   useEffect(() => {
     if (isChildWindow() && getWindowParam('autoPreview') === '1' && hasLoadedOnce) setIsPreviewOpen(true);
@@ -73,10 +100,10 @@ export function CustomerSalesContent() {
 
   const handleExportExcel = () => {
     const headers = ['Date', 'Type', 'Bill No.', 'Article', 'Color', 'Cartons', 'Pairs', 'Rate', 'Disc %', 'Value'];
-    const rows: (string | number)[][] = result.rows.map(r => (r.kind === 'BILL_DISCOUNT'
+    const rows: (string | number)[][] = shown.rows.map(r => (r.kind === 'BILL_DISCOUNT'
       ? [formatDate(r.date), TYPE_LABEL[r.kind], r.bill_no, 'Bill discount', '', '', '', '', '', r.value]
       : [formatDate(r.date), TYPE_LABEL[r.kind], r.bill_no, `${r.article_code} — ${r.article_name}`, r.color, r.cartons, r.pairs, r.rate, r.discount_percent, r.value]));
-    rows.push(['TOTAL', '', '', '', '', result.totals.cartons, result.totals.pairs, '', '', result.totals.value]);
+    rows.push(['TOTAL', '', '', '', '', shown.totals.cartons, shown.totals.pairs, '', '', shown.totals.value]);
     exportRowsToExcel(`customer-sales-${customerName || 'report'}`, headers, rows);
   };
 
@@ -87,12 +114,13 @@ export function CustomerSalesContent() {
         lines={[
           `Customer: ${customerName}`,
           `Period: ${fromDate ? formatDate(fromDate) : 'Start'} to ${toDate ? formatDate(toDate) : 'End'}`,
+          ...(articleTerm ? [`Article: ${articleSearch.trim()}`] : []),
         ]}
       />
       <table className="excel-print-table" style={TABLE_STYLE}>
         <SaleDetailHead nameHeader="Article" />
         <tbody>
-          {result.rows.map((row, i) => (
+          {shown.rows.map((row, i) => (
             <SaleDetailLine
               key={`${row.kind}-${row.doc_id}-${i}`}
               row={row}
@@ -101,7 +129,7 @@ export function CustomerSalesContent() {
           ))}
         </tbody>
         <tfoot>
-          <SaleDetailTotalRow label="CUSTOMER TOTAL" totals={result.totals} />
+          <SaleDetailTotalRow label="CUSTOMER TOTAL" totals={shown.totals} />
         </tfoot>
       </table>
       <SaleDetailSignoff />
@@ -112,7 +140,9 @@ export function CustomerSalesContent() {
     ? 'Select a customer to see what they bought.'
     : rangeInvalid
       ? 'The From date is after the To date.'
-      : errorMsg || 'No sales found for this customer in these dates.';
+      : errorMsg || (articleTerm && result.rows.length > 0
+        ? `No sales of an article matching "${articleSearch.trim()}" to this customer in these dates.`
+        : 'No sales found for this customer in these dates.');
 
   return (
     <div>
@@ -128,6 +158,19 @@ export function CustomerSalesContent() {
               modalTitle="Select Customer"
               inputRef={pickerRef}
             />
+            {customerId && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-slate-500 uppercase">Article:</label>
+                <input
+                  type="search"
+                  value={articleSearch}
+                  onChange={e => setArticleSearch(e.target.value)}
+                  placeholder="Article no. or name..."
+                  className="soleria-input py-1.5 px-3 text-sm w-48"
+                  data-testid="customer-sales-article-search"
+                />
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <label className="text-xs font-semibold text-slate-500 uppercase">From:</label>
               <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="soleria-input py-1.5 px-3 text-sm" />
@@ -149,7 +192,7 @@ export function CustomerSalesContent() {
 
       <LiveReportDocument
         loading={loading && !hasLoadedOnce}
-        empty={!customerId || rangeInvalid || result.rows.length === 0}
+        empty={!customerId || rangeInvalid || shown.rows.length === 0}
         emptyMessage={emptyMessage}
       >
         {renderDocument()}

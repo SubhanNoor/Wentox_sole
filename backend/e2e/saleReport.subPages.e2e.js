@@ -91,6 +91,16 @@ async function sale(t) {
   return fx;
 }
 
+// Enter in a report's search box opens the pick list seeded with what was typed (ac78ca82); the
+// match is highlighted there, so a second Enter picks it.
+async function pick(page, placeholder, text) {
+  const box = page.getByPlaceholder(placeholder);
+  await box.fill(text);
+  await box.press('Enter');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Enter');
+}
+
 async function openSaleReport(win, app) {
   const [page] = await Promise.all([
     app.waitForEvent('window'),
@@ -151,9 +161,7 @@ test('Customer Search: every line with its own rate, returns negative, total, in
   const dates = page.locator('input[type="date"]');
   await dates.nth(0).fill('2026-10-01');
   await dates.nth(1).fill('2026-10-31');
-  const picker = page.getByPlaceholder('Type a customer name, then press Enter...');
-  await picker.fill(fx.customer.name);
-  await picker.press('Enter');
+  await pick(page, 'Type a customer name, then press Enter...', fx.customer.name);
 
   await page.getByText('CUSTOMER TOTAL').waitFor({ timeout: 15000 });
   await shot(page, 'customer-screen');
@@ -186,6 +194,51 @@ test('Customer Search: every line with its own rate, returns negative, total, in
   assert.deepEqual(problems, [], `print preview alignment (${pageCount} pages): ${problems.slice(0, 5).join(' | ')}`);
 });
 
+test('Customer Search: an article search box appears once a customer is picked, and narrows the rows and the total', async (t) => {
+  const fx = await sale(t);
+  const { app, win, close } = await h.launchApp();
+  t.after(close);
+  await h.login(win);
+
+  const page = await openSaleReport(win, app);
+  await page.getByRole('button', { name: 'Customer Search', exact: true }).click();
+  const search = page.getByTestId('customer-sales-article-search');
+  assert.equal(await search.count(), 0, 'no article box before a customer is picked');
+  const dates = page.locator('input[type="date"]');
+  await dates.nth(0).fill('2026-10-01');
+  await dates.nth(1).fill('2026-10-31');
+  await pick(page, 'Type a customer name, then press Enter...', fx.customer.name);
+  await page.getByText('CUSTOMER TOTAL').waitFor({ timeout: 15000 });
+  await search.waitFor({ timeout: 5000 });
+
+  const bodyRows = page.locator('table.excel-print-table tbody tr');
+  const totalValue = async () => (await page.locator('table.excel-print-table tfoot tr td').last().innerText()).trim();
+  assert.equal(await bodyRows.count(), 49);
+  const fullTotal = await totalValue();
+
+  // The article's own code, in lower case: every article row stays, the bill discount drops out,
+  // and the total is of the rows shown (the 500 discount no longer comes off).
+  await search.fill(fx.product.code.toLowerCase());
+  await page.waitForFunction(() => document.querySelectorAll('table.excel-print-table tbody tr').length === 48, null, { timeout: 5000 });
+  const kinds = await bodyRows.evaluateAll((trs) => trs.map((tr) => tr.querySelectorAll('td')[1].innerText.trim()));
+  assert.ok(!kinds.includes('Discount'), 'no bill discount row while filtering');
+  const num = (s) => Number(s.replace(/[(),]/g, '')) * (s.startsWith('(') ? -1 : 1);
+  assert.equal(num(await totalValue()), num(fullTotal) + 500, 'the total is of the article rows shown');
+  await page.getByText(`Article: ${fx.product.code.toLowerCase()}`).waitFor({ timeout: 5000 });
+
+  // An article this customer never bought: a message, not an empty table.
+  await search.fill('NO-SUCH-ARTICLE-XYZ');
+  await page.getByText('No sales of an article matching "NO-SUCH-ARTICLE-XYZ" to this customer in these dates.').waitFor({ timeout: 5000 });
+
+  // The print preview opens on the same filtered rows.
+  await search.fill(fx.product.code);
+  await page.getByText('CUSTOMER TOTAL').waitFor({ timeout: 5000 });
+  const preview = await openPreview(app, page);
+  const previewText = await preview.locator('.report-modal-scroll-wrapper').innerText();
+  assert.ok(previewText.includes(`Article: ${fx.product.code}`), 'the preview names the article');
+  assert.ok(!/\bDiscount\b/.test(previewText.replace(/Disc %/g, '')), 'the preview has no bill discount row');
+});
+
 test('Article Wise: one group per price, subtotals and report total, in line on screen and on every printed page', async (t) => {
   const fx = await sale(t);
   const { app, win, close } = await h.launchApp();
@@ -197,9 +250,7 @@ test('Article Wise: one group per price, subtotals and report total, in line on 
   const dates = page.locator('input[type="date"]');
   await dates.nth(0).fill('2026-10-01');
   await dates.nth(1).fill('2026-10-31');
-  const picker = page.getByPlaceholder('Type an article code or name, then press Enter...');
-  await picker.fill(fx.product.code);
-  await picker.press('Enter');
+  await pick(page, 'Type an article code or name, then press Enter...', fx.product.code);
 
   await page.getByText('REPORT TOTAL').first().waitFor({ timeout: 15000 });
   await shot(page, 'article-screen');
@@ -218,6 +269,46 @@ test('Article Wise: one group per price, subtotals and report total, in line on 
   await shot(preview, 'article-preview');
   const { problems, pageCount } = await previewChecks(preview, { name: 'article', totalLabels: ['REPORT TOTAL', 'AUTHORIZED SIGN'] });
   assert.deepEqual(problems, [], `print preview alignment (${pageCount} pages): ${problems.slice(0, 5).join(' | ')}`);
+});
+
+test('Article Wise: a customer search box appears once an article is picked, and narrows the groups and the total', async (t) => {
+  const fx = await sale(t);
+  const { app, win, close } = await h.launchApp();
+  t.after(close);
+  await h.login(win);
+
+  const page = await openSaleReport(win, app);
+  await page.getByRole('button', { name: 'Article Wise', exact: true }).click();
+  const search = page.getByTestId('article-sales-customer-search');
+  assert.equal(await search.count(), 0, 'no customer box before an article is picked');
+  const dates = page.locator('input[type="date"]');
+  await dates.nth(0).fill('2026-10-01');
+  await dates.nth(1).fill('2026-10-31');
+  await pick(page, 'Type an article code or name, then press Enter...', fx.product.code);
+  await page.getByText('REPORT TOTAL').first().waitFor({ timeout: 15000 });
+  await search.waitFor({ timeout: 5000 });
+
+  const rowCount = () => page.locator('[data-live-report] table tbody tr').count();
+  const reportTotal = () => page.locator('[data-live-report] tfoot tr', { hasText: 'REPORT TOTAL' }).locator('td').last().innerText();
+  const before = await rowCount();
+  const totalBefore = await reportTotal();
+
+  // Part of the customer's name, in lower case: every row is theirs, so nothing changes.
+  await search.fill(fx.customer.name.slice(-8).toLowerCase());
+  await page.getByText(`Customer: ${fx.customer.name.slice(-8).toLowerCase()}`).waitFor({ timeout: 5000 });
+  assert.equal(await rowCount(), before);
+  assert.equal(await reportTotal(), totalBefore);
+
+  // A customer who never bought it: a message, not an empty table.
+  await search.fill('NO-SUCH-CUSTOMER-XYZ');
+  await page.getByText('No sales of this article to a customer matching "NO-SUCH-CUSTOMER-XYZ" in these dates.').waitFor({ timeout: 5000 });
+
+  // The print preview opens on the same filter.
+  await search.fill(fx.customer.name);
+  await page.getByText('REPORT TOTAL').first().waitFor({ timeout: 5000 });
+  const preview = await openPreview(app, page);
+  const previewText = await preview.locator('.report-modal-scroll-wrapper').innerText();
+  assert.ok(previewText.includes(`Customer: ${fx.customer.name}`), 'the preview names the customer');
 });
 
 test.after(() => closePool());
