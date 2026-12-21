@@ -3,6 +3,8 @@ import { formatCurrency } from '@/context/AppContext';
 import * as api from '@/lib/api';
 import type { ReceiptRow, BusinessAccountRow, ReceiptVoucherRow, SettlementRow } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
+import { matchesRecordSearch } from '@/lib/recordSearch';
+import { AccountTag, AccountList, NarrationList, lineNarration } from '@/components/AccountTag';
 import { Calendar, Search, ArrowLeft, FileText, DollarSign, Landmark, CreditCard, ChevronDown, Check, Undo2, ArrowLeftRight } from 'lucide-react';
 import { useDataVersion } from '@/hooks/useDataVersion';
 import StickyFilter from '@/components/StickyFilter';
@@ -54,6 +56,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
   useEffect(() => { refreshAll(); }, [dataVersion]);
 
   const voucherLookup = useMemo(() => new Map(vouchers.map(v => [v.voucher_id, v])), [vouchers]);
+  const accountLookup = useMemo(() => new Map(accounts.map(a => [a.ba_id, a])), [accounts]);
 
   // Filters
   const [nameQuery, setNameQuery] = useState('');
@@ -105,13 +108,16 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
       }
 
       if (nameQuery.trim()) {
-        const label = (r.account_name || accounts.find(a => a.ba_id === r.ba_id)?.name || '').toLowerCase();
-        if (!label.includes(nameQuery.toLowerCase())) return false;
+        const account = accountLookup.get(r.ba_id);
+        const voucher = r.voucher_id != null ? voucherLookup.get(r.voucher_id) : undefined;
+        if (!matchesRecordSearch(nameQuery, [
+          r.account_name || account?.name, account?.code, r.details, r.remarks, voucher?.remarks,
+        ])) return false;
       }
 
       return true;
     });
-  }, [rows, accounts, selectedMonth, nameQuery]);
+  }, [rows, accountLookup, voucherLookup, selectedMonth, nameQuery]);
 
   // RP-01: same month/name filter as receipts above, applied to settlements — kept as a separate
   // memo rather than folded into `weeklyReceipts` since a settlement isn't a `ReceiptRow` and has
@@ -124,14 +130,17 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
       }
 
       if (nameQuery.trim()) {
-        const q = nameQuery.toLowerCase();
-        const matches = (s.from_name || '').toLowerCase().includes(q) || (s.to_name || '').toLowerCase().includes(q);
-        if (!matches) return false;
+        const voucher = s.voucher_id != null ? voucherLookup.get(s.voucher_id) : undefined;
+        if (!matchesRecordSearch(nameQuery, [
+          s.from_name, accountLookup.get(s.from_ba_id)?.code,
+          s.to_name, accountLookup.get(s.to_ba_id)?.code,
+          s.cheque_no, s.remarks, voucher?.remarks,
+        ])) return false;
       }
 
       return true;
     });
-  }, [settlements, selectedMonth, nameQuery]);
+  }, [settlements, accountLookup, voucherLookup, selectedMonth, nameQuery]);
 
   const voucherCardsData = useMemo(() => {
     const groups: { [voucherId: number]: { voucherId: number; receipts: ReceiptRow[]; endorsements: SettlementRow[]; totalAmount: number } } = {};
@@ -175,10 +184,25 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
   // Endorsements made on a voucher are counted on its card, not as settlements of their own.
   const standaloneCount = weeklySettlements.filter(s => s.voucher_id == null).length;
 
+  // The opened voucher: ALL its lines (not just the ones the list search matched — the total and
+  // Unpost are the whole voucher's), narrowed on screen by the voucher's own search box, which
+  // starts out holding the list's search.
+  const [detailQuery, setDetailQuery] = useState('');
   const activeVoucherDetails = useMemo(() => {
     if (selectedVoucherId == null) return null;
-    return voucherCardsData.find(g => g.voucherId === selectedVoucherId);
-  }, [selectedVoucherId, voucherCardsData]);
+    const receipts = rows.filter(r => r.voucher_id === selectedVoucherId);
+    const endorsements = settlements.filter(s => s.voucher_id === selectedVoucherId);
+    if (receipts.length === 0 && endorsements.length === 0) return null;
+    const totalAmount = receipts.reduce((t, r) => t + Number(r.amount), 0) + endorsements.reduce((t, s) => t + Number(s.amount), 0);
+    return { voucherId: selectedVoucherId, receipts, endorsements, totalAmount };
+  }, [selectedVoucherId, rows, settlements]);
+  const visibleReceipts = useMemo(() => (activeVoucherDetails?.receipts ?? []).filter(r => matchesRecordSearch(detailQuery, [
+    r.account_name, accountLookup.get(r.ba_id)?.code, r.details, r.remarks, r.payment_mode, String(r.amount), `#${r.receipt_id}`,
+  ])), [activeVoucherDetails, detailQuery, accountLookup]);
+  const visibleEndorsements = useMemo(() => (activeVoucherDetails?.endorsements ?? []).filter(s => matchesRecordSearch(detailQuery, [
+    s.from_name, accountLookup.get(s.from_ba_id)?.code, s.to_name, accountLookup.get(s.to_ba_id)?.code,
+    s.cheque_no, s.remarks, s.payment_mode, 'endorsed', String(s.amount), `E#${s.settlement_id}`,
+  ])), [activeVoucherDetails, detailQuery, accountLookup]);
 
   const activeSettlement = useMemo(() => {
     if (selectedSettlementId == null) return null;
@@ -225,6 +249,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
         {errorMsg && (
           <div className="banner-error rounded-lg px-4 py-3 text-sm mb-4">{errorMsg}</div>
         )}
+        <StickyFilter>
         <div className="flex items-center justify-between border-b pb-4 mb-4" style={{ borderColor: 'var(--border-color)' }}>
           <div className="flex items-center gap-3">
             <button
@@ -259,6 +284,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
             </button>
           </div>
         </div>
+        </StickyFilter>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -275,8 +301,8 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
             <tbody className="divide-y divide-slate-100 bg-white">
               <tr className="hover:bg-slate-50/50 transition-colors">
                 <td className="p-3.5 pl-4 font-mono text-slate-600">{formatDate(activeSettlement.settlement_date)}</td>
-                <td className="p-3.5 text-slate-700 font-medium">{activeSettlement.from_name || `#${activeSettlement.from_ba_id}`}</td>
-                <td className="p-3.5 text-slate-700 font-medium">{activeSettlement.to_name || `#${activeSettlement.to_ba_id}`}</td>
+                <td className="p-3.5"><AccountTag code={accountLookup.get(activeSettlement.from_ba_id)?.code} name={activeSettlement.from_name || `#${activeSettlement.from_ba_id}`} /></td>
+                <td className="p-3.5"><AccountTag code={accountLookup.get(activeSettlement.to_ba_id)?.code} name={activeSettlement.to_name || `#${activeSettlement.to_ba_id}`} /></td>
                 <td className="p-3.5 text-center">
                   {activeSettlement.payment_mode ? (
                     <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${activeSettlement.payment_mode === 'CASH' ? 'bg-green-50 text-green-700 border border-green-200' : activeSettlement.payment_mode === 'CHEQUE' ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
@@ -303,6 +329,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
         {errorMsg && (
           <div className="banner-error rounded-lg px-4 py-3 text-sm mb-4">{errorMsg}</div>
         )}
+        <StickyFilter>
         <div className="flex items-center justify-between border-b pb-4 mb-4" style={{ borderColor: 'var(--border-color)' }}>
           <div className="flex items-center gap-3">
             <button
@@ -338,12 +365,33 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Search this voucher: account, narration, amount..."
+              value={detailQuery}
+              onChange={e => setDetailQuery(e.target.value)}
+              className="soleria-input py-2 w-full text-sm font-semibold"
+              style={{ paddingLeft: '2.5rem' }}
+            />
+          </div>
+          {detailQuery.trim() && (
+            <div className="text-xs font-semibold text-slate-500 bg-slate-100 px-3 py-2 rounded-xl border border-slate-200">
+              Showing {visibleReceipts.length + visibleEndorsements.length} of {activeVoucherDetails.receipts.length + activeVoucherDetails.endorsements.length} entries · {formatCurrency([...visibleReceipts, ...visibleEndorsements].reduce((t, l) => t + Number(l.amount), 0))}
+            </div>
+          )}
+        </div>
+        </StickyFilter>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-100 border-b text-slate-700 font-bold uppercase tracking-wider" style={{ borderColor: 'var(--border-color)' }}>
                 <th className="p-3.5 pl-4">Date</th>
                 <th className="p-3.5 text-center">Receipt ID</th>
+                <th className="p-3.5">Account</th>
                 <th className="p-3.5 text-center">Mode</th>
                 <th className="p-3.5">Details</th>
                 <th className="p-3.5">Remarks</th>
@@ -351,7 +399,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {activeVoucherDetails.receipts.map(r => (
+              {visibleReceipts.map(r => (
                 <tr key={r.receipt_id} className="hover:bg-slate-50/50 transition-colors">
                   <td className="p-3.5 pl-4 font-mono text-slate-600">{formatDate(r.receipt_date)}</td>
                   <td className="p-3.5 text-center">
@@ -359,6 +407,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                       #{r.receipt_id}
                     </span>
                   </td>
+                  <td className="p-3.5"><AccountTag code={accountLookup.get(r.ba_id)?.code} name={r.account_name} /></td>
                   <td className="p-3.5 text-center">
                     <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${r.payment_mode === 'CASH' ? 'bg-green-50 text-green-700 border border-green-200' : r.payment_mode === 'CHEQUE' ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
                       {r.payment_mode === 'CASH' && <DollarSign size={10} />}
@@ -372,7 +421,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                   <td className="p-3.5 text-right font-mono font-bold text-emerald-800 pr-6">{formatCurrency(r.amount)}</td>
                 </tr>
               ))}
-              {activeVoucherDetails.endorsements.map(s => (
+              {visibleEndorsements.map(s => (
                 <tr key={`endorsement-${s.settlement_id}`} className="hover:bg-slate-50/50 transition-colors">
                   <td className="p-3.5 pl-4 font-mono text-slate-600">{formatDate(s.settlement_date)}</td>
                   <td className="p-3.5 text-center">
@@ -380,6 +429,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                       E#{s.settlement_id}
                     </span>
                   </td>
+                  <td className="p-3.5"><AccountTag code={accountLookup.get(s.from_ba_id)?.code} name={s.from_name} /></td>
                   <td className="p-3.5 text-center">
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-violet-50 text-violet-700 border border-violet-200">
                       <ArrowLeftRight size={10} />
@@ -394,6 +444,9 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                   <td className="p-3.5 text-right font-mono font-bold text-emerald-800 pr-6">{formatCurrency(s.amount)}</td>
                 </tr>
               ))}
+              {visibleReceipts.length + visibleEndorsements.length === 0 && (
+                <tr><td colSpan={7} className="p-8 text-center text-slate-400 text-sm">No entries in this voucher match "{detailQuery}".</td></tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -414,10 +467,11 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
             <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
             <input
               type="text"
-              placeholder="Search by customer name..."
+              placeholder="Search by account or narration..."
               value={nameQuery}
               onChange={e => setNameQuery(e.target.value)}
-              className="soleria-input pl-10 py-2 w-full text-sm font-semibold"
+              className="soleria-input py-2 w-full text-sm font-semibold"
+              style={{ paddingLeft: '2.5rem' }}
             />
           </div>
 
@@ -491,6 +545,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
             <tr className="bg-slate-50 border-b text-xs font-semibold uppercase tracking-wider text-slate-500" style={{ borderColor: 'var(--border-color)' }}>
               <th className="p-3 pl-4">C.Book No</th>
               <th className="p-3">Date</th>
+              <th className="p-3">Accounts</th>
               <th className="p-3">Remarks</th>
               <th className="p-3 text-center">Receipts</th>
               <th className="p-3 text-right pr-6">Total Jamma</th>
@@ -499,7 +554,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
           <tbody>
             {recordGroups.length === 0 ? (
               <tr>
-                <td colSpan={5} className="text-center p-12 text-slate-400">
+                <td colSpan={6} className="text-center p-12 text-slate-400">
                   <Calendar size={40} className="text-slate-300 mb-2 mx-auto" />
                   <p className="font-lora text-base font-semibold text-slate-500 mb-1">No Weekly Receipts Found</p>
                   <p className="text-xs max-w-sm mx-auto">No receipts were logged for this week matching your filters.</p>
@@ -520,6 +575,12 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                         <div className="font-lora font-bold text-slate-900">Settlement #{s.settlement_id}</div>
                       </td>
                       <td className="p-3 font-mono text-slate-600">{formatDate(s.settlement_date)}</td>
+                      <td className="p-3">
+                        <AccountList accounts={[
+                          { code: accountLookup.get(s.from_ba_id)?.code, name: s.from_name },
+                          { code: accountLookup.get(s.to_ba_id)?.code, name: s.to_name },
+                        ]} />
+                      </td>
                       <td className="p-3 text-slate-500 text-xs">{s.remarks || '-'}</td>
                       <td className="p-3 text-center">
                         <span className="inline-flex items-center gap-1.5 bg-sky-50 text-sky-900 px-2.5 py-1 rounded-full text-xs font-semibold border border-sky-200/80">
@@ -535,7 +596,7 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                 return (
                   <tr
                     key={`voucher-${data.voucherId}`}
-                    onClick={() => setSelectedVoucherId(data.voucherId)}
+                    onClick={() => { setSelectedVoucherId(data.voucherId); setDetailQuery(nameQuery); }}
                     className="border-b hover:bg-slate-50/60 cursor-pointer transition-colors"
                     style={{ borderColor: 'var(--border-table)' }}
                   >
@@ -545,7 +606,19 @@ export default function WeeklyReceiptsTab({ onVoucherUnposted, onSettlementUnpos
                     <td className="p-3 font-mono text-slate-600">
                       {header ? formatDate(header.voucher_date) : formatDate(data.receipts[0]?.receipt_date ?? data.endorsements[0]?.settlement_date)}
                     </td>
-                    <td className="p-3 text-slate-500 text-xs">{header?.remarks || '-'}</td>
+                    <td className="p-3">
+                      <AccountList accounts={[
+                        ...data.receipts.map(r => ({ code: accountLookup.get(r.ba_id)?.code, name: r.account_name })),
+                        ...data.endorsements.map(s => ({ code: accountLookup.get(s.from_ba_id)?.code, name: s.from_name })),
+                      ]} />
+                    </td>
+                    <td className="p-3">
+                      <NarrationList items={[
+                        header?.remarks,
+                        ...data.receipts.map(r => lineNarration(r.details, r.remarks)),
+                        ...data.endorsements.map(s => s.remarks),
+                      ]} />
+                    </td>
                     <td className="p-3 text-center">
                       <span className="inline-flex items-center gap-1.5 bg-amber-50 text-amber-900 px-2.5 py-1 rounded-full text-xs font-semibold border border-amber-200/80">
                         <FileText size={13} className="text-amber-600" />

@@ -1010,3 +1010,11 @@ select option:hover {
 .report-row-link { cursor: pointer; }
 .report-row-link:hover td { background-color: #fffbeb !important; }
 .report-row-link:focus-visible { outline: 2px solid #B08D57; outline-offset: -2px; }
+
+/* A pinned header inside a white card (an opened voucher on the Receipts / Payments records tabs):
+   white instead of the page colour, and pulled up over the card's own top padding by the same amount
+   .sticky-filter adds, so the card looks the same until you scroll. */
+.card-white > .sticky-filter {
+  background: #ffffff;
+  margin-top: calc(-1 * var(--sticky-pad, 0px));
+}

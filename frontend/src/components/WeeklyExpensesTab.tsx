@@ -3,6 +3,8 @@ import { formatCurrency } from '@/context/AppContext';
 import * as api from '@/lib/api';
 import type { ExpenseRow, BusinessAccountRow, ExpenseVoucherRow } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
+import { matchesRecordSearch } from '@/lib/recordSearch';
+import { AccountTag, AccountList, NarrationList, lineNarration } from '@/components/AccountTag';
 import { Calendar, Search, ArrowLeft, FileText, DollarSign, Landmark, CreditCard, ChevronDown, Check, Undo2 } from 'lucide-react';
 import { useDataVersion } from '@/hooks/useDataVersion';
 import StickyFilter from '@/components/StickyFilter';
@@ -52,6 +54,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
   useEffect(() => { refreshAll(); }, [dataVersion]);
 
   const voucherLookup = useMemo(() => new Map(vouchers.map(v => [v.voucher_id, v])), [vouchers]);
+  const accountLookup = useMemo(() => new Map(businessAccounts.map(a => [a.ba_id, a])), [businessAccounts]);
 
   // Filters
   const [nameQuery, setNameQuery] = useState('');
@@ -101,16 +104,16 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
       }
 
       if (nameQuery.trim()) {
-        const biz = businessAccounts.find(b => b.ba_id === e.ba_id);
-        const bizName = biz?.name.toLowerCase() || '';
-        const bizCode = biz?.code.toLowerCase() || '';
-        const query = nameQuery.toLowerCase();
-        if (!bizName.includes(query) && !bizCode.includes(query)) return false;
+        const account = accountLookup.get(e.ba_id);
+        const voucher = e.voucher_id != null ? voucherLookup.get(e.voucher_id) : undefined;
+        if (!matchesRecordSearch(nameQuery, [
+          e.ba_name || account?.name, account?.code, e.details, e.remarks, voucher?.remarks,
+        ])) return false;
       }
 
       return true;
     });
-  }, [rows, businessAccounts, selectedMonth, nameQuery]);
+  }, [rows, accountLookup, voucherLookup, selectedMonth, nameQuery]);
 
   const voucherCardsData = useMemo(() => {
     const groups: { [voucherId: number]: { voucherId: number; expenses: ExpenseRow[]; totalAmount: number } } = {};
@@ -127,10 +130,20 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
     return Object.values(groups).sort((a, b) => b.totalAmount - a.totalAmount);
   }, [weeklyExpenses]);
 
+  // The opened voucher: ALL its lines (not just the ones the list search matched — the total and
+  // Unpost are the whole voucher's), narrowed on screen by the voucher's own search box, which
+  // starts out holding the list's search.
+  const [detailQuery, setDetailQuery] = useState('');
   const activeVoucherDetails = useMemo(() => {
     if (selectedVoucherId == null) return null;
-    return voucherCardsData.find(g => g.voucherId === selectedVoucherId);
-  }, [selectedVoucherId, voucherCardsData]);
+    const expenses = rows.filter(e => e.voucher_id === selectedVoucherId);
+    if (expenses.length === 0) return null;
+    return { voucherId: selectedVoucherId, expenses, totalAmount: expenses.reduce((t, e) => t + Number(e.amount), 0) };
+  }, [selectedVoucherId, rows]);
+  const visibleExpenses = useMemo(() => (activeVoucherDetails?.expenses ?? []).filter(e => matchesRecordSearch(detailQuery, [
+    e.ba_name || accountLookup.get(e.ba_id)?.name, accountLookup.get(e.ba_id)?.code, e.details, e.remarks,
+    expenseModeLabel(e.payment_mode), String(e.amount), `#${e.expense_id}`,
+  ])), [activeVoucherDetails, detailQuery, accountLookup]);
 
   const activeVoucherHeader = selectedVoucherId != null ? voucherLookup.get(selectedVoucherId) : undefined;
 
@@ -154,6 +167,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
         {errorMsg && (
           <div className="banner-error rounded-lg px-4 py-3 text-sm mb-4">{errorMsg}</div>
         )}
+        <StickyFilter>
         <div className="flex items-center justify-between border-b pb-4 mb-4" style={{ borderColor: 'var(--border-color)' }}>
           <div className="flex items-center gap-3">
             <button
@@ -189,12 +203,33 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Search this voucher: account, narration, amount..."
+              value={detailQuery}
+              onChange={e => setDetailQuery(e.target.value)}
+              className="soleria-input py-2 w-full text-sm font-semibold"
+              style={{ paddingLeft: '2.5rem' }}
+            />
+          </div>
+          {detailQuery.trim() && (
+            <div className="text-xs font-semibold text-slate-500 bg-slate-100 px-3 py-2 rounded-xl border border-slate-200">
+              Showing {visibleExpenses.length} of {activeVoucherDetails.expenses.length} entries · {formatCurrency(visibleExpenses.reduce((t, e) => t + Number(e.amount), 0))}
+            </div>
+          )}
+        </div>
+        </StickyFilter>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-100 border-b text-slate-700 font-bold uppercase tracking-wider" style={{ borderColor: 'var(--border-color)' }}>
                 <th className="p-3.5 pl-4">Date</th>
                 <th className="p-3.5 text-center">Entry ID</th>
+                <th className="p-3.5">Account</th>
                 <th className="p-3.5 text-center">Payment Mode</th>
                 <th className="p-3.5">Details</th>
                 <th className="p-3.5">Remarks</th>
@@ -202,7 +237,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {activeVoucherDetails.expenses.map(e => (
+              {visibleExpenses.map(e => (
                 <tr key={e.expense_id} className="hover:bg-slate-50/50 transition-colors">
                   <td className="p-3.5 pl-4 font-mono text-slate-600">{formatDate(e.expense_date)}</td>
                   <td className="p-3.5 text-center">
@@ -210,6 +245,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
                       #{e.expense_id}
                     </span>
                   </td>
+                  <td className="p-3.5"><AccountTag code={accountLookup.get(e.ba_id)?.code} name={e.ba_name || accountLookup.get(e.ba_id)?.name} /></td>
                   <td className="p-3.5 text-center">
                     <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${
                       isChequeMode(e.payment_mode)
@@ -229,6 +265,9 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
                   <td className="p-3.5 text-right font-mono font-bold text-rose-800 pr-6">{formatCurrency(e.amount)}</td>
                 </tr>
               ))}
+              {visibleExpenses.length === 0 && (
+                <tr><td colSpan={7} className="p-8 text-center text-slate-400 text-sm">No entries in this voucher match "{detailQuery}".</td></tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -249,10 +288,11 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
             <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
             <input
               type="text"
-              placeholder="Search by account name or code..."
+              placeholder="Search by account or narration..."
               value={nameQuery}
               onChange={e => setNameQuery(e.target.value)}
-              className="soleria-input pl-10 py-2 w-full text-sm font-semibold"
+              className="soleria-input py-2 w-full text-sm font-semibold"
+              style={{ paddingLeft: '2.5rem' }}
             />
           </div>
 
@@ -321,6 +361,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
             <tr className="bg-slate-50 border-b text-xs font-semibold uppercase tracking-wider text-slate-500" style={{ borderColor: 'var(--border-color)' }}>
               <th className="p-3 pl-4">C.Book No</th>
               <th className="p-3">Date</th>
+              <th className="p-3">Accounts</th>
               <th className="p-3">Remarks</th>
               <th className="p-3 text-center">Records</th>
               <th className="p-3 text-right pr-6">Total Expense</th>
@@ -329,7 +370,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
           <tbody>
             {voucherCardsData.length === 0 ? (
               <tr>
-                <td colSpan={5} className="text-center p-12 text-slate-400">
+                <td colSpan={6} className="text-center p-12 text-slate-400">
                   <Calendar size={40} className="text-slate-300 mb-2 mx-auto" />
                   <p className="font-lora text-base font-semibold text-slate-500 mb-1">No Weekly Expenses Found</p>
                   <p className="text-xs max-w-sm mx-auto">No expenses were logged for this week matching your filters.</p>
@@ -341,7 +382,7 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
                 return (
                   <tr
                     key={data.voucherId}
-                    onClick={() => setSelectedVoucherId(data.voucherId)}
+                    onClick={() => { setSelectedVoucherId(data.voucherId); setDetailQuery(nameQuery); }}
                     className="border-b hover:bg-slate-50/60 cursor-pointer transition-colors"
                     style={{ borderColor: 'var(--border-table)' }}
                   >
@@ -351,7 +392,12 @@ export default function WeeklyExpensesTab({ onVoucherUnposted }: WeeklyExpensesT
                     <td className="p-3 font-mono text-slate-600">
                       {header ? formatDate(header.voucher_date) : formatDate(data.expenses[0]?.expense_date)}
                     </td>
-                    <td className="p-3 text-slate-500 text-xs">{header?.remarks || '-'}</td>
+                    <td className="p-3">
+                      <AccountList accounts={data.expenses.map(e => ({ code: accountLookup.get(e.ba_id)?.code, name: e.ba_name || accountLookup.get(e.ba_id)?.name }))} />
+                    </td>
+                    <td className="p-3">
+                      <NarrationList items={[header?.remarks, ...data.expenses.map(e => lineNarration(e.details, e.remarks))]} />
+                    </td>
                     <td className="p-3 text-center">
                       <span className="inline-flex items-center gap-1.5 bg-rose-50 text-rose-900 px-2.5 py-1 rounded-full text-xs font-semibold border border-rose-200/80">
                         <FileText size={13} className="text-rose-600" />
