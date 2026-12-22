@@ -1018,3 +1018,15 @@ select option:hover {
   background: #ffffff;
   margin-top: calc(-1 * var(--sticky-pad, 0px));
 }
+
+/* Report row selection (lib/reportRowSelect.ts): a clicked row of a report — on its page or in the
+   print preview — is outlined in blue, as in the old software. Screen only, never printed. */
+table.excel-print-table tbody tr,
+.report-preview-sheet tbody tr { cursor: pointer; }
+tr.report-row-selected {
+  outline: 2px solid #2563eb;
+  outline-offset: -1px;
+}
+@media print {
+  tr.report-row-selected { outline: none !important; }
+}

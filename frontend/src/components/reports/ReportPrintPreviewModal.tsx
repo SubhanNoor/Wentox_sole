@@ -75,6 +75,8 @@ export const ReportPrintPreviewModal: React.FC<ReportPrintPreviewModalProps> = (
   // createPortal (see the hook's own comment on why a document-level stack sidesteps that).
   useEscapeToClose(isOpen, onClose);
 
+  // Row selection (click a row → blue outline) is app-wide: lib/reportRowSelect.ts.
+
   if (!isOpen) return null;
 
   const handlePrint = () => {

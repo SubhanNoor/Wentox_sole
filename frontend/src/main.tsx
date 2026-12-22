@@ -6,6 +6,7 @@ import App from './App.tsx'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { AppProvider } from '@/context/AppContext'
 import { installApiBridge } from '@/lib/ipcBridge'
+import { installReportRowSelect } from '@/lib/reportRowSelect'
 import { readStoredZoom } from '@/lib/zoom'
 import * as api from '@/lib/api'
 import { isMenuPopupWindow } from '@/lib/menuPopup'
@@ -13,6 +14,9 @@ import MenuPopupApp from '@/components/MenuPopupApp'
 
 // Must run before anything else touches window.api — see lib/ipcBridge.ts.
 installApiBridge();
+
+// Click a report row → blue outline, in every report and its print preview (lib/reportRowSelect.ts).
+installReportRowSelect();
 
 // The MenuBar dropdown's own window (lib/menuPopup.ts) draws only the menu — no app, no login, no
 // data. Its zoom is set by the main process to match the main window, so the saved zoom isn't
