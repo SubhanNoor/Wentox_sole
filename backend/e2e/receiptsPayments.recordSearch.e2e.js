@@ -94,6 +94,7 @@ for (const p of PAGES) {
       // voucher would be) makes the page scroll.
       await page.evaluate(() => {
         const filler = document.createElement('tr');
+        filler.id = 'e2e-filler';
         filler.innerHTML = '<td colspan="7" style="height:3000px"></td>';
         document.querySelector('.card-white table tbody').appendChild(filler);
         const main = document.querySelector('.app-main');
@@ -114,7 +115,7 @@ for (const p of PAGES) {
       });
       assert.deepEqual(pinned, { scrolled: true, back: true, search: true, heading: true, headingBelowSearch: true }, `${tab}: voucher header pinned while scrolling`);
       if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/${p.table}-${tab}-scrolled.png` });
-      await page.evaluate(() => { document.querySelector('.app-main').scrollTop = 0; });
+      await page.evaluate(() => { document.getElementById('e2e-filler')?.remove(); document.querySelector('.app-main').scrollTop = 0; });
       await detailSearch.fill('zzz-no-such-line');
       await page.getByText('No entries in this voucher match').waitFor();
       await detailSearch.fill('');

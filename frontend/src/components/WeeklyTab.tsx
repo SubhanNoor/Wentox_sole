@@ -6,6 +6,8 @@ import { formatDate, formatCartons } from '@/lib/utils';
 import { Calendar, Search, ArrowLeft, FileText, Edit2, Printer, MapPin } from 'lucide-react';
 import { useDataVersion } from '@/hooks/useDataVersion';
 import StickyFilter from '@/components/StickyFilter';
+import { matchesRecordSearch } from '@/lib/recordSearch';
+import { NarrationList } from '@/components/AccountTag';
 
 interface WeeklyTabProps {
   onEditBill: (bill: SaleBillRow) => void;
@@ -51,16 +53,30 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
   };
 
   // Client-side post-filter over the fetched (already weekly-scoped) bills
-  const weeklyBills = useMemo(() => {
-    return bills.filter(bill => {
-      if (nameQuery.trim()) {
-        const custName = customers.find(c => c.customer_id === bill.customer_id)?.name.toLowerCase() || '';
-        if (!custName.includes(nameQuery.toLowerCase())) return false;
-      }
+  // The period (month/year) filter alone — an opened customer shows all of their bills in it.
+  const periodBills = bills; // already weekly-scoped by the fetch; there is no month filter here
 
-      return true;
-    });
-  }, [bills, customers, nameQuery]);
+  const customerLookup = useMemo(() => new Map(customers.map(c => [c.customer_id, c])), [customers]);
+  const subCustomerLookup = useMemo(() => new Map(subCustomers.map(sc => [sc.sub_customer_id, sc])), [subCustomers]);
+  const addaLookup = useMemo(() => new Map(addas.map(a => [a.adda_id, a])), [addas]);
+  const cityLookup = useMemo(() => new Map(cities.map(c => [c.city_id, c])), [cities]);
+  // Search box (list and opened customer): every typed word in any of the bill's customer name or
+  // account code, sub-customer, bill / system / bilty / GP no., adda, city or remarks.
+  const billMatches = (bill: SaleBillRow, query: string) => {
+    const cust = customerLookup.get(bill.customer_id);
+    return matchesRecordSearch(query, [
+      cust?.name, cust?.account_code,
+      bill.sub_customer_id ? subCustomerLookup.get(bill.sub_customer_id)?.name : null,
+      bill.bill_no, String(bill.system_no), bill.bilty_no, bill.gp_no,
+      bill.adda_id ? addaLookup.get(bill.adda_id)?.name : null,
+      cust?.city_id ? cityLookup.get(cust.city_id)?.name : null,
+      bill.remarks,
+    ]);
+  };
+
+  const weeklyBills = useMemo(() => periodBills.filter(bill => billMatches(bill, nameQuery)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [periodBills, nameQuery, customerLookup, subCustomerLookup, addaLookup, cityLookup]);
 
   // Group bills by customer for the card layout
   const customerCardsData = useMemo(() => {
@@ -93,16 +109,27 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
     return Object.values(groups).sort((a, b) => b.totalValue - a.totalValue);
   }, [weeklyBills, customers]);
 
+  // The opened customer: ALL their bills in the period (not just those the list search matched),
+  // narrowed on screen by its own search box, which starts out holding the list's search.
+  const [detailQuery, setDetailQuery] = useState('');
   const activeCustomerDetails = useMemo(() => {
     if (selectedCustomerId == null) return null;
-    return customerCardsData.find(c => c.customer.customer_id === selectedCustomerId);
-  }, [selectedCustomerId, customerCardsData]);
+    const custBills = periodBills.filter(b => b.customer_id === selectedCustomerId);
+    if (custBills.length === 0) return null;
+    const customer: CustomerRow = customerLookup.get(selectedCustomerId) ??
+      { customer_id: selectedCustomerId, name: 'Walk-in Customer', ba_id: null, region_id: 0, city_id: null, address: null, is_active: true };
+    return { customer, bills: custBills, totalValue: custBills.reduce((t, b) => t + Number(b.net_value), 0) };
+  }, [selectedCustomerId, periodBills, customerLookup]);
+  const visibleBills = useMemo(() => (activeCustomerDetails?.bills ?? []).filter(b => billMatches(b, detailQuery)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeCustomerDetails, detailQuery, customerLookup, subCustomerLookup, addaLookup, cityLookup]);
 
   if (selectedCustomerId != null && activeCustomerDetails) {
     return (
       <div className={`card-white p-6 bg-white border border-slate-200/80 shadow-md rounded-2xl transition-all duration-200 ${
         isClosing ? 'opacity-0 translate-y-2 scale-98' : 'animate-in fade-in slide-in-from-bottom-3 duration-300'
       }`}>
+        <StickyFilter>
         <div className="flex items-center justify-between border-b pb-4 mb-4" style={{ borderColor: 'var(--border-color)' }}>
           <div className="flex items-center gap-3">
             <button
@@ -114,6 +141,9 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
             <div>
               <h3 className="font-lora font-bold text-xl text-slate-900">
                 Bills for {activeCustomerDetails.customer.name}
+                {activeCustomerDetails.customer.account_code && (
+                  <span className="ml-2 align-middle font-mono text-xs font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">{activeCustomerDetails.customer.account_code}</span>
+                )}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5 font-inter">
                 Weekly Summary: {activeCustomerDetails.bills.length} Invoice(s)
@@ -129,6 +159,25 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
             <span>Back to Customers</span>
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3.5 top-2.5 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="Search these bills: bill no, bilty, sub-customer, remarks..."
+              value={detailQuery}
+              onChange={e => setDetailQuery(e.target.value)}
+              className="soleria-input py-2 w-full text-sm font-semibold"
+              style={{ paddingLeft: '2.5rem' }}
+            />
+          </div>
+          {detailQuery.trim() && (
+            <div className="text-xs font-semibold text-slate-500 bg-slate-100 px-3 py-2 rounded-xl border border-slate-200">
+              Showing {visibleBills.length} of {activeCustomerDetails.bills.length} bills · {formatCurrency(visibleBills.reduce((t, b) => t + Number(b.net_value), 0))}
+            </div>
+          )}
+        </div>
+        </StickyFilter>
 
         <div className="overflow-hidden rounded-xl border border-slate-200 shadow-sm">
           <table className="w-full text-left border-collapse text-sm font-inter">
@@ -141,12 +190,13 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
                 <th className="p-3.5 text-center">Cartons</th>
                 <th className="p-3.5 text-center">Pairs</th>
                 <th className="p-3.5">Bilty No. / Adda</th>
+                <th className="p-3.5">Remarks</th>
                 <th className="p-3.5 text-right pr-4">Invoice Value</th>
                 <th className="p-3.5 text-center pr-4" style={{ width: '120px' }}>Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {activeCustomerDetails.bills.map(bill => {
+              {visibleBills.map(bill => {
                 const subCust = bill.sub_customer_id ? subCustomers.find(sc => sc.sub_customer_id === bill.sub_customer_id) : null;
                 const adda = addas.find(ad => ad.adda_id === bill.adda_id);
                 const billCartons = bill.total_cartons;
@@ -176,6 +226,7 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
                         <span className="text-slate-400 block">{adda ? adda.name : 'No Transport'}</span>
                       </div>
                     </td>
+                    <td className="p-3.5 text-slate-500 text-xs max-w-[16rem]">{bill.remarks || '-'}</td>
                     <td className="p-3.5 text-right font-mono font-bold text-emerald-800 pr-4">{formatCurrency(bill.net_value)}</td>
                     <td className="p-3.5 text-center pr-4">
                       <div className="flex justify-center items-center gap-3">
@@ -198,6 +249,9 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
                   </tr>
                 );
               })}
+              {visibleBills.length === 0 && (
+                <tr><td colSpan={10} className="p-8 text-center text-slate-400 text-sm">No bills match "{detailQuery}".</td></tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -215,10 +269,11 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
             <Search className="absolute left-3.5 top-2.5 text-slate-400" size={18} />
             <input
               type="text"
-              placeholder="Search by customer name..."
+              placeholder="Search customer, code, bill no, bilty, remarks..."
               value={nameQuery}
               onChange={e => setNameQuery(e.target.value)}
-              className="soleria-input pl-10 py-2 w-full text-sm"
+              className="soleria-input py-2 w-full text-sm"
+              style={{ paddingLeft: '2.5rem' }}
             />
           </div>
         </div>
@@ -242,6 +297,7 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
               <th className="p-3 pl-4">Customer</th>
               <th className="p-3 text-center">City</th>
               <th className="p-3 text-center">Bills</th>
+              <th className="p-3">Remarks</th>
               <th className="p-3 text-right">Cartons</th>
               <th className="p-3 text-right">Pairs</th>
               <th className="p-3 text-right pr-6">Total Value</th>
@@ -250,7 +306,7 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
           <tbody>
             {customerCardsData.length === 0 ? (
               <tr>
-                <td colSpan={6} className="text-center p-12 text-slate-400">
+                <td colSpan={7} className="text-center p-12 text-slate-400">
                   <Calendar size={40} className="text-slate-300 mb-2 mx-auto" />
                   <p className="font-lora text-base font-semibold text-slate-500 mb-1">No Weekly Records Found</p>
                   <p className="text-xs max-w-sm mx-auto">No sales were recorded for this week matching your filters.</p>
@@ -263,7 +319,7 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
                 return (
                   <tr
                     key={data.customer.customer_id}
-                    onClick={() => setSelectedCustomerId(data.customer.customer_id)}
+                    onClick={() => { setSelectedCustomerId(data.customer.customer_id); setDetailQuery(nameQuery); }}
                     className="border-b hover:bg-slate-50/60 cursor-pointer transition-colors"
                     style={{ borderColor: 'var(--border-table)' }}
                   >
@@ -286,6 +342,7 @@ export default function WeeklyTab({ onEditBill, onPrintBill }: WeeklyTabProps) {
                         {data.bills.length} {data.bills.length === 1 ? 'Bill' : 'Bills'}
                       </span>
                     </td>
+                    <td className="p-3"><NarrationList items={data.bills.map(b => b.remarks)} /></td>
                     <td className="p-3 text-right font-mono text-slate-700">{formatCartons(data.totalCartons)}</td>
                     <td className="p-3 text-right font-mono text-slate-700">{data.totalPairs.toLocaleString()}</td>
                     <td className="p-3 text-right pr-6 font-mono font-bold text-emerald-700">{formatCurrency(data.totalValue)}</td>
