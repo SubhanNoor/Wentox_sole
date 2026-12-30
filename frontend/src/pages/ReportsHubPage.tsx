@@ -4,7 +4,7 @@ import AppLayout from '@/components/AppLayout';
 import { SaleAnalysisContent } from '@/pages/SaleAnalysisPage';
 import { SaleReportWithSubPages } from '@/pages/SaleReportSubPages';
 import { VendorReportContent } from '@/pages/VendorReportPage';
-import { PaymentTrailContent } from '@/pages/PaymentTrailPage';
+import { TrailSummaryContent, TrailDetailContent, type TrailDetailOpen } from '@/pages/TrailReports';
 import { ReportKhaataContent } from '@/pages/ReportKhaataPage';
 import { ReportCashBookContent } from '@/pages/ReportCashBookPage';
 import ProductLedgerContent from '@/pages/ProductLedgerContent';
@@ -12,6 +12,7 @@ import OverallTrailContent from '@/pages/OverallTrailContent';
 
 type ReportTab =
   | 'sale-analysis' | 'sale-report' | 'vendor' | 'payment-trail'
+  | 'receipts-trail' | 'receipts-trail-detail' | 'payment-trail-detail'
   | 'account-ledger' | 'business-ledger' | 'cash-book' | 'product-ledger'
   | 'overall-trail' | 'vendor-balances' | 'customer-balances';
 
@@ -25,7 +26,11 @@ const TABS: { key: ReportTab; label: string; hidden?: boolean }[] = [
   { key: 'sale-analysis', label: 'Sale Analysis' },
   { key: 'sale-report', label: 'Sale Report' },
   { key: 'vendor', label: 'Vendor Report' },
+  // Menu 3.21 RECEIPTS AND PAYMENT TRAIL (2026-12-29): two summaries + their account-wise detail.
+  { key: 'receipts-trail', label: 'Receipts Trail' },
+  { key: 'receipts-trail-detail', label: 'Receipts Detail' },
   { key: 'payment-trail', label: 'Payment Trail' },
+  { key: 'payment-trail-detail', label: 'Payment Detail' },
   // Tab button removed (per the user, 2026-11-19); the report itself stays — menu 3.1 CUSTOMER
   // REPORT opens it, so it is named after that menu item (2026-11-19) — window title and pins.
   { key: 'account-ledger', label: 'Customer Report', hidden: true },
@@ -40,11 +45,12 @@ const TABS: { key: ReportTab; label: string; hidden?: boolean }[] = [
 ];
 
 // Sister reports, shown together in the top bar (per the user, 2026-12-16). Anything not listed
-// stands alone: Payment Trail, Cash Book, Product Ledger, Customer Report, Customer Balances.
+// stands alone: Cash Book, Product Ledger, Customer Report, Customer Balances.
 const FAMILIES: ReportTab[][] = [
   ['sale-analysis', 'sale-report'],
   ['vendor', 'vendor-balances'],
   ['business-ledger', 'overall-trail'],
+  ['receipts-trail', 'receipts-trail-detail', 'payment-trail', 'payment-trail-detail'],
 ];
 
 function siblingsOf(tab: ReportTab): ReportTab[] {
@@ -58,9 +64,12 @@ export default function ReportsHubPage() {
   });
 
   const [tabAnimating, setTabAnimating] = useState(false);
+  // A trail summary's category click opens its detail filtered to that category.
+  const [trailOpen, setTrailOpen] = useState<TrailDetailOpen | undefined>(undefined);
 
   const switchTab = (next: ReportTab) => {
     if (next === activeTab) return;
+    setTrailOpen(undefined);
     setTabAnimating(true);
     setTimeout(() => {
       setActiveTab(next);
@@ -68,8 +77,14 @@ export default function ReportsHubPage() {
     }, 180);
   };
 
+  const openTrailDetail = (tab: ReportTab) => (open: TrailDetailOpen) => {
+    switchTab(tab);
+    setTrailOpen(open); // after switchTab's reset; read when the detail mounts
+  };
+
   useEffect(() => {
     if (state.currentTab && TABS.some(t => t.key === state.currentTab)) {
+      setTrailOpen(undefined); // a menu/pin jump must not carry a summary click's category
       setActiveTab(state.currentTab as ReportTab);
     }
   }, [state.currentTab]);
@@ -113,7 +128,10 @@ export default function ReportsHubPage() {
           {activeTab === 'sale-analysis' && <SaleAnalysisContent />}
           {activeTab === 'sale-report' && <SaleReportWithSubPages />}
           {activeTab === 'vendor' && <VendorReportContent />}
-          {activeTab === 'payment-trail' && <PaymentTrailContent />}
+          {activeTab === 'receipts-trail' && <TrailSummaryContent kind="receipts" onOpenDetail={openTrailDetail('receipts-trail-detail')} />}
+          {activeTab === 'receipts-trail-detail' && <TrailDetailContent kind="receipts" initial={trailOpen} />}
+          {activeTab === 'payment-trail' && <TrailSummaryContent kind="payment" onOpenDetail={openTrailDetail('payment-trail-detail')} />}
+          {activeTab === 'payment-trail-detail' && <TrailDetailContent kind="payment" initial={trailOpen} />}
           {activeTab === 'account-ledger' && <ReportKhaataContent />}
           {activeTab === 'business-ledger' && <ReportKhaataContent scope="all" />}
           {activeTab === 'cash-book' && <ReportCashBookContent />}

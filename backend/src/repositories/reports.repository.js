@@ -235,6 +235,8 @@ async function ledgerRows(filters = {}) {
        st_from.name AS st_from_name, st_to.name AS st_to_name,
        st.payment_mode AS st_payment_mode, st.cheque_no AS st_cheque_no,
        st.cheque_date AS st_cheque_date, st.remarks AS st_remarks, st.bounce_reason AS st_bounce_reason, st.bounce_type AS st_bounce_type,
+       -- Trails' DocNo: an endorsed settlement is a line of a receipt voucher (migration 041).
+       st.voucher_id AS st_voucher_id, st_rv.voucher_no AS st_voucher_no,
        sb.bill_id AS sb_inv_no, sb.bill_no AS sb_bill_no,
        -- The number users actually know each document by (2026-09-18): ledgers showed internal ids
        -- ("Sale bill #5026") that SQL Server's identity cache had pushed far past the System No.
@@ -336,6 +338,7 @@ async function ledgerRows(filters = {}) {
      LEFT JOIN dbo.settlements st   ON le.source_type IN ('SETTLEMENT','SETTLEMENT_BOUNCE') AND st.settlement_id = le.source_id
      LEFT JOIN dbo.business_accounts st_from ON st_from.ba_id = st.from_ba_id
      LEFT JOIN dbo.business_accounts st_to   ON st_to.ba_id   = st.to_ba_id
+     LEFT JOIN dbo.receipt_vouchers st_rv ON st_rv.voucher_id = st.voucher_id
      LEFT JOIN dbo.cheque_allocations cal ON le.source_type = 'CHEQUE_ALLOCATION' AND cal.allocation_id = le.source_id
      LEFT JOIN dbo.receipts cal_rc  ON cal_rc.receipt_id = cal.receipt_id
      LEFT JOIN dbo.cheques cal_ch   ON cal_ch.cheque_id = cal_rc.cheque_id
@@ -612,12 +615,12 @@ async function vendorReportRows(filters = {}, accounts = {}) {
 // sales, purchases and their returns, JVs, wage/salary runs (accruals, not payments), opening
 // balances, stock vouchers and Deposits (manual adjustments against MISC ADJUSTMENTS).
 // The rows above as SQL: one row per payment (amount > 0) or reversal (amount < 0), keyed by the
-// receiving ba_id. Shared by Payment Trail and Vendor Report's Payment Paid (2026-12-15), so the two
+// receiving ba_id, with its ledger entry_id (Payment Trail's detail view lists each line). Shared by Payment Trail and Vendor Report's Payment Paid (2026-12-15), so the two
 // always count a payment the same way. Needs @chequesBaId and @bankCode; `dateWhere` is either ''
 // or 'AND <conditions on le.entry_date>'.
 function paymentLinesSql(dateWhere) {
   return `
-       SELECT le.ba_id, le.debit AS amount
+       SELECT le.entry_id, le.ba_id, le.debit AS amount
        FROM dbo.ledger_entries le
        JOIN dbo.business_accounts pl_ba ON pl_ba.ba_id = le.ba_id
        JOIN dbo.chart_of_accounts pl_ca ON pl_ca.ac_id = pl_ba.ac_id
@@ -631,7 +634,7 @@ function paymentLinesSql(dateWhere) {
               OR (le.source_type = 'RECEIPT' AND (pl_ca.code <> @bankCode OR pl_payer_ca.code = @bankCode)))
          ${dateWhere}
        UNION ALL
-       SELECT le.ba_id, -le.credit
+       SELECT le.entry_id, le.ba_id, -le.credit
        FROM dbo.ledger_entries le
        WHERE le.credit > 0 AND le.is_internal = 0
          AND (@chequesBaId IS NULL OR le.ba_id <> @chequesBaId)
@@ -667,6 +670,68 @@ async function paymentTrailRows(filters = {}, accounts = {}) {
      JOIN dbo.business_accounts ba ON ba.ba_id = m.ba_id
      JOIN dbo.chart_of_accounts ca ON ca.ac_id = ba.ac_id
      GROUP BY ca.code, ca.name, ca.is_restricted`,
+    params,
+  );
+  return result.recordset;
+}
+
+// Payment Trail detail (per the user, 2026-12-29 — the old software's account-wise trail): the
+// exact lines paymentTrailRows() sums, each with its receiving account and that account's chart
+// head, so the detail's totals always equal the summary's.
+async function paymentTrailLines(filters = {}, accounts = {}) {
+  const { params, dateWhere } = paymentLineParams(filters, accounts);
+  const result = await query(
+    `SELECT m.entry_id, m.amount, ba.ba_id, ba.code, ba.name, ca.code AS chart_code, ca.name AS chart_name,
+            ca.is_restricted
+     FROM (${paymentLinesSql(dateWhere)}
+     ) m
+     JOIN dbo.business_accounts ba ON ba.ba_id = m.ba_id
+     JOIN dbo.chart_of_accounts ca ON ca.ac_id = ba.ac_id`,
+    params,
+  );
+  return result.recordset;
+}
+
+// Receipts Trail (per the user, 2026-12-29): money RECEIVED, read from the ledger on the PAYER's
+// side — the mirror of paymentLinesSql. One row per line, keyed by the paying ba_id:
+//   RECEIPT     the credit on the receipt's own account (rc.ba_id) — the payer; a bank-to-bank
+//               receipt counts under the paying bank, as it is entered. Includes the re-credit that
+//               undoes a bounce (is_internal): the customer's money is good again.
+//   SETTLEMENT  the credit on the settlement's debtor (from_ba_id) — direct and endorsed alike.
+// Reversals come off: the debit a bounce/return puts back on the payer (RECEIPT "… reversal …"),
+// and a settlement's bounce (SETTLEMENT_BOUNCE, debit on the debtor). Commission (invoice
+// discount) is not money received and stays out.
+function receiptLinesSql(dateWhere) {
+  return `
+       SELECT le.entry_id, le.ba_id, le.credit AS amount
+       FROM dbo.ledger_entries le
+       LEFT JOIN dbo.receipts rl_rc ON le.source_type = 'RECEIPT' AND rl_rc.receipt_id = le.source_id
+       LEFT JOIN dbo.settlements rl_st ON le.source_type = 'SETTLEMENT' AND rl_st.settlement_id = le.source_id
+       WHERE le.credit > 0
+         AND ((le.source_type = 'RECEIPT' AND le.ba_id = rl_rc.ba_id)
+              OR (le.source_type = 'SETTLEMENT' AND le.ba_id = rl_st.from_ba_id))
+         ${dateWhere}
+       UNION ALL
+       SELECT le.entry_id, le.ba_id, -le.debit
+       FROM dbo.ledger_entries le
+       LEFT JOIN dbo.receipts rl_rc ON le.source_type = 'RECEIPT' AND rl_rc.receipt_id = le.source_id
+       LEFT JOIN dbo.settlements rl_st ON le.source_type = 'SETTLEMENT_BOUNCE' AND rl_st.settlement_id = le.source_id
+       WHERE le.debit > 0
+         AND ((le.source_type = 'RECEIPT' AND le.ba_id = rl_rc.ba_id)
+              OR (le.source_type = 'SETTLEMENT_BOUNCE' AND le.ba_id = rl_st.from_ba_id))
+         ${dateWhere}`;
+}
+
+async function receiptTrailLines(filters = {}) {
+  const { params, dateWhere } = paymentLineParams(filters, {});
+  delete params.chequesBaId; delete params.bankCode; // receiptLinesSql uses neither
+  const result = await query(
+    `SELECT m.entry_id, m.amount, ba.ba_id, ba.code, ba.name, ca.code AS chart_code, ca.name AS chart_name,
+            ca.is_restricted
+     FROM (${receiptLinesSql(dateWhere)}
+     ) m
+     JOIN dbo.business_accounts ba ON ba.ba_id = m.ba_id
+     JOIN dbo.chart_of_accounts ca ON ca.ac_id = ba.ac_id`,
     params,
   );
   return result.recordset;
@@ -1137,6 +1202,8 @@ module.exports = {
   saleDetailInvoiceDiscounts,
   vendorReportRows,
   paymentTrailRows,
+  paymentTrailLines,
+  receiptTrailLines,
   businessAccountsWithCategory,
   businessAccountBalancesAsOf,
   chartAccountBalancesAsOf,

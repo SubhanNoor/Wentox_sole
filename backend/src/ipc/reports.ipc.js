@@ -61,6 +61,21 @@ module.exports = function register() {
     return service.paymentTrail(payload, session);
   }));
 
+  ipcMain.handle('reports:payment-trail-detail', wrap((payload) => {
+    const session = requireSession();
+    return service.paymentTrailDetail(payload, session);
+  }));
+
+  ipcMain.handle('reports:receipts-trail', wrap((payload) => {
+    const session = requireSession();
+    return service.receiptsTrail(payload, session);
+  }));
+
+  ipcMain.handle('reports:receipts-trail-detail', wrap((payload) => {
+    const session = requireSession();
+    return service.receiptsTrailDetail(payload, session);
+  }));
+
   ipcMain.handle('reports:account-ledger', wrap((payload) => {
     const session = requireSession();
     return service.accountLedger({ ba_id: payload.ba_id, ac_id: payload.ac_id }, payload, session);

@@ -677,6 +677,143 @@ async function paymentTrail(filters = {}, session) {
   return { buckets, grand_total: buckets.reduce((sum, b) => sum + b.total, 0) };
 }
 
+// ---- Trail details (per the user, 2026-12-29: the old software's account-wise trail) ----------
+// "Detailed account payments grouped by account between two given dates": every line the summary
+// adds up, one group per account (Group Total), Grand Total at the foot. Direct settlements and
+// endorsed cheques show as lines with the cheque number in Remarks, as on the receipt entry; a
+// bounced/returned cheque is a minus line on its bounce date. Remarks are the ledgers' own
+// narration (formatLedgerRow, viewed from the line's account), so a trail never reads differently
+// from the account's ledger.
+
+// TYPE column: how the money moved — CASH / ONLINE / CHEQUE, ENDORSED for a customer's cheque
+// passed on (Cheque screen, or a settlement line on a receipt voucher), DIRECT for a direct
+// settlement, BOUNCED / RETURNED for the minus lines.
+function trailType(r) {
+  const n = r.narration || '';
+  if (/^BOUNCED reversal/i.test(n)) return 'BOUNCED';
+  if (/^RETURNED reversal/i.test(n)) return 'RETURNED';
+  if (/^Bounce reversal undone/i.test(n)) return 'RE-CREDIT';
+  switch (r.source_type) {
+    case 'RECEIPT': return r.rc_payment_mode || 'RECEIPT';
+    case 'EXPENSE':
+      if (r.ex_payment_mode === 'CHEQUE_ENDORSED') return 'ENDORSED';
+      if (r.ex_payment_mode === 'CHEQUE_ISSUED') return 'CHEQUE';
+      return r.ex_payment_mode || 'PAYMENT';
+    // Bounce/return reversals are caught above; what is left is an undone endorsement ("Endorsement
+    // reversal — …", cheques.service.js#reverseAllocation), not a returned cheque.
+    case 'CHEQUE_ALLOCATION': return /reversal/i.test(n) ? 'REVERSED' : 'ENDORSED';
+    case 'SETTLEMENT': return r.st_voucher_id != null ? 'ENDORSED' : 'DIRECT';
+    case 'SETTLEMENT_BOUNCE': return r.st_bounce_type === 'RETURNED' ? 'RETURNED' : 'BOUNCED';
+    case 'TRANSFER': return 'TRANSFER';
+    default: return r.source_type;
+  }
+}
+
+// DOC NO column: the voucher number the user knows the line by (C.Book No in the old software);
+// a document with no voucher shows its own number with a prefix saying what it is.
+function trailDocNo(r) {
+  switch (r.source_type) {
+    case 'RECEIPT': return r.rc_voucher_no != null ? String(r.rc_voucher_no) : `R-${r.source_id}`;
+    case 'EXPENSE': return r.ex_voucher_no != null ? String(r.ex_voucher_no) : `P-${r.source_id}`;
+    case 'SETTLEMENT':
+    case 'SETTLEMENT_BOUNCE': return r.st_voucher_no != null ? String(r.st_voucher_no) : `DS-${r.source_id}`;
+    case 'CHEQUE_ALLOCATION': return `CQ-${r.source_id}`;
+    case 'TRANSFER': return `TR-${r.source_id}`;
+    default: return String(r.source_id ?? '');
+  }
+}
+
+// REMARKS column: the ledger narration; a bounce/return line whose stored text only names the
+// receipt gets the cheque number and due date too, so it can be matched to the line it cancels.
+function trailRemarks(r) {
+  const f = formatLedgerRow(r, r.ba_id);
+  let text = f.narration || '';
+  const chequeNo = f.cheque_no || (r.source_type === 'CHEQUE_ALLOCATION' ? r.cal_cheque_no : null);
+  if (chequeNo && !text.includes(String(chequeNo))) {
+    const cheque = paymentNarration('Cheque', chequeNo, f.cheque_date || r.cal_cheque_date);
+    text = text ? `${text} — ${cheque}` : cheque;
+  }
+  return text;
+}
+
+// lines: [{ entry_id, amount, ba_id, code, name, chart_code, chart_name }] from the repository →
+// { groups: [{ ba_id, code, name, chart_code, chart_name, lines, total }], grand_total }.
+async function buildTrailDetail(lines) {
+  const full = lines.length ? await repository.ledgerRows({ entry_ids: lines.map((l) => Number(l.entry_id)) }) : [];
+  const byEntry = new Map(full.map((r) => [Number(r.entry_id), r]));
+  const groups = new Map();
+  for (const l of lines) {
+    const r = byEntry.get(Number(l.entry_id));
+    if (!r) continue;
+    let g = groups.get(l.ba_id);
+    if (!g) {
+      g = { ba_id: l.ba_id, code: l.code, name: l.name, chart_code: l.chart_code, chart_name: l.chart_name, lines: [], total: 0 };
+      groups.set(l.ba_id, g);
+    }
+    const amount = Number(l.amount);
+    g.lines.push({
+      entry_id: Number(l.entry_id),
+      date: r.entry_date,
+      doc_no: trailDocNo(r),
+      type: trailType(r),
+      remarks: trailRemarks(r),
+      amount,
+    });
+    g.total += amount;
+  }
+  const dateKey = (d) => (d instanceof Date ? d.toISOString() : String(d ?? ''));
+  const docKey = (v) => String(v).padStart(12, '0');
+  const sorted = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name) || String(a.code).localeCompare(String(b.code)));
+  for (const g of sorted) {
+    g.lines.sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date))
+      || docKey(a.doc_no).localeCompare(docKey(b.doc_no)) || a.entry_id - b.entry_id);
+  }
+  return { groups: sorted, grand_total: sorted.reduce((sum, g) => sum + g.total, 0) };
+}
+
+// Payment Trail detail: the same lines the summary's buckets add up, so the two always agree.
+// bucket (optional) = a summary bucket's key, for the summary's click-through.
+async function paymentTrailDetail(filters = {}, session) {
+  const isAdmin = session?.role === 'ADMIN';
+  const visible = PAYMENT_TRAIL_BUCKETS.filter((b) => isAdmin || !b.restricted);
+  const chosen = filters.bucket ? visible.filter((b) => b.key === filters.bucket) : visible;
+  if (filters.bucket && !chosen.length) throw ApiError.badRequest('Unknown payment trail category');
+  const codes = new Set(chosen.flatMap((b) => b.codes));
+  const lines = (await repository.paymentTrailLines(resolveDateRange(filters), await paymentLineAccounts()))
+    .filter((l) => codes.has(l.chart_code));
+  const result = await buildTrailDetail(lines);
+  return { ...result, categories: visible.map((b) => ({ key: b.key, label: b.label })) };
+}
+
+// Receipts Trail (per the user, 2026-12-29): money received, one total per chart head the paying
+// account sits under ("By payer's chart head"). Restricted heads are hidden from a non-ADMIN, and
+// so is their money in the grand total — same rule as Payment Trail.
+async function receiptsTrailLines(filters, session) {
+  const lines = await repository.receiptTrailLines(resolveDateRange(filters));
+  return session?.role === 'ADMIN' ? lines : lines.filter((l) => !l.is_restricted);
+}
+
+async function receiptsTrail(filters = {}, session) {
+  const lines = await receiptsTrailLines(filters, session);
+  const byCode = new Map();
+  for (const l of lines) {
+    const b = byCode.get(l.chart_code) || { key: String(l.chart_code), label: l.chart_name, total: 0 };
+    b.total += Number(l.amount);
+    byCode.set(l.chart_code, b);
+  }
+  const buckets = [...byCode.values()].sort((a, b) => a.label.localeCompare(b.label));
+  return { buckets, grand_total: buckets.reduce((sum, b) => sum + b.total, 0) };
+}
+
+// bucket (optional) = a summary row's key (the chart head's code).
+async function receiptsTrailDetail(filters = {}, session) {
+  const all = await receiptsTrailLines(filters, session);
+  const categories = [...new Map(all.map((l) => [String(l.chart_code), { key: String(l.chart_code), label: l.chart_name }])).values()]
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const lines = filters.bucket ? all.filter((l) => String(l.chart_code) === String(filters.bucket)) : all;
+  return { ...(await buildTrailDetail(lines)), categories };
+}
+
 // UC-36 Business Accounts Ledger — Code/Description/Main Account/City, Summary (closing balance
 // only, every account in one pass via businessAccountBalancesAsOf) or Detail (one account's full
 // ledger, via accountLedger()).
@@ -1402,6 +1539,9 @@ async function articleSales(filters = {}) {
 }
 
 module.exports = {
+  paymentTrailDetail,
+  receiptsTrail,
+  receiptsTrailDetail,
   stock,
   production,
   productLedger,

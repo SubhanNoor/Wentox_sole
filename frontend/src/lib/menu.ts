@@ -111,7 +111,7 @@ export const MENU_GROUPS: MenuGroup[] = [
       { no: '3.25', label: 'VENDOR BALANCES', page: 'reports', tab: 'vendor-balances' },
       { no: '3.18', label: 'VENDOR REPORT', page: 'reports', tab: 'vendor' },
       { no: '3.19', label: 'TRACK CHEQUE', page: 'cheque-return' },
-      { no: '3.21', label: 'RECEIPTS AND PAYMENT TRAIL', page: 'reports', tab: 'payment-trail' },
+      { no: '3.21', label: 'RECEIPTS AND PAYMENT TRAIL', page: 'reports', tab: 'receipts-trail' },
       { no: '3.22', label: 'PAYMENT TRAIL ALL ACCOUNTS', page: 'reports', tab: 'overall-trail' },
       null,
       { no: '3.23', label: 'SEARCH CUSTOMER', page: 'search-customer' },

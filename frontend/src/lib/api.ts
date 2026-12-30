@@ -1953,6 +1953,37 @@ export interface PaymentTrailResult {
   grand_total: number;
 }
 
+// Account-wise detail of Payment Trail / Receipts Trail (2026-12-29): every line the summary adds
+// up, grouped by account. A bounced/returned cheque is a minus line on its bounce date.
+export interface TrailDetailLine {
+  entry_id: number;
+  date: string;
+  doc_no: string;
+  type: string;
+  remarks: string;
+  amount: number;
+}
+
+export interface TrailDetailGroup {
+  ba_id: number;
+  code: string;
+  name: string;
+  chart_code: string;
+  chart_name: string;
+  lines: TrailDetailLine[];
+  total: number;
+}
+
+export interface TrailDetailResult {
+  groups: TrailDetailGroup[];
+  grand_total: number;
+  categories: { key: string; label: string }[];
+}
+
+export interface TrailDetailFilters extends DateRangeFilters {
+  bucket?: string;
+}
+
 export interface BusinessLedgerSummaryRow {
   ba_id: number;
   code: string;
@@ -2567,6 +2598,9 @@ declare global {
         'vendor-report': (payload?: VendorReportFilters) => Promise<ApiResult<VendorReportRow[]>>;
         'vendor-ledger': (payload: { vendor_id: number } & DateRangeFilters) => Promise<ApiResult<AccountLedgerResult>>;
         'payment-trail': (payload?: DateRangeFilters) => Promise<ApiResult<PaymentTrailResult>>;
+        'payment-trail-detail': (payload?: TrailDetailFilters) => Promise<ApiResult<TrailDetailResult>>;
+        'receipts-trail': (payload?: DateRangeFilters) => Promise<ApiResult<PaymentTrailResult>>;
+        'receipts-trail-detail': (payload?: TrailDetailFilters) => Promise<ApiResult<TrailDetailResult>>;
         'account-ledger': (payload: AccountLedgerFilters) => Promise<ApiResult<AccountLedgerResult>>;
         'business-ledger': (payload?: BusinessLedgerFilters) => Promise<ApiResult<BusinessLedgerResult>>;
         'account-balance': (payload: { ba_id: number; as_of?: string }) => Promise<ApiResult<AccountBalanceResult>>;
@@ -3896,6 +3930,12 @@ export const reports = {
     window.api ? window.api.reports['vendor-ledger'](payload).then(r => mapResult(r, normalizeAccountLedgerResult)) : Promise.resolve(NO_BRIDGE),
   paymentTrail: (payload?: DateRangeFilters) =>
     window.api ? window.api.reports['payment-trail'](payload) : Promise.resolve(NO_BRIDGE),
+  paymentTrailDetail: (payload?: TrailDetailFilters) =>
+    window.api ? window.api.reports['payment-trail-detail'](payload) : Promise.resolve(NO_BRIDGE),
+  receiptsTrail: (payload?: DateRangeFilters) =>
+    window.api ? window.api.reports['receipts-trail'](payload) : Promise.resolve(NO_BRIDGE),
+  receiptsTrailDetail: (payload?: TrailDetailFilters) =>
+    window.api ? window.api.reports['receipts-trail-detail'](payload) : Promise.resolve(NO_BRIDGE),
   accountLedger: (payload: AccountLedgerFilters) =>
     window.api ? window.api.reports['account-ledger'](payload).then(r => mapResult(r, normalizeAccountLedgerResult)) : Promise.resolve(NO_BRIDGE),
   businessLedger: (payload?: BusinessLedgerFilters) =>
