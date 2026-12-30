@@ -54,6 +54,16 @@ for (const p of PAGES) {
     }, null, undefined);
     const posted = await p.vouchers.post(voucher.voucher_id, p.poster);
     assert.equal(posted.failed?.length ?? 0, 0, `fixture voucher should post: ${JSON.stringify(posted.failed)}`);
+    // An older voucher on the same account: the records list runs oldest first (per the user,
+    // 2026-12-29), so on Overall it must come before today's.
+    const OLDER = `${d.getFullYear()}-01-15`;
+    const older = await p.vouchers.create({ voucher_date: OLDER, remarks: 'Vchold earlier' }, null);
+    voucherIds.push(older.voucher_id);
+    await p.drafts.create({
+      voucher_id: older.voucher_id, ba_id: fx.customer.ba_id, [p.dateColumn]: OLDER, amount: 9999, payment_mode: 'CASH',
+    }, null, undefined);
+    const postedOlder = await p.vouchers.post(older.voucher_id, p.poster);
+    assert.equal(postedOlder.failed?.length ?? 0, 0, `older voucher should post: ${JSON.stringify(postedOlder.failed)}`);
     const account = (await query('SELECT code, name FROM dbo.business_accounts WHERE ba_id = @id', { id: fx.customer.ba_id })).recordset[0];
 
     const { app, win, close } = await h.launchApp();
@@ -65,6 +75,14 @@ for (const p of PAGES) {
       await page.getByRole('button', { name: `${tab} Records` }).click();
       const search = page.locator('input[placeholder="Search by account or narration..."]');
       await search.waitFor();
+      if (tab === 'Overall') {
+        // Oldest first — even though the older voucher's total (9,999) is the bigger one.
+        await search.fill(account.name);
+        const order = page.locator('tbody tr', { hasText: /Vchold earlier|Vchnarr header/ });
+        assert.equal(await h.eventually(() => order.count(), 2), 2, 'Overall: both vouchers listed');
+        assert.match(await order.nth(0).innerText(), /Vchold earlier/, 'Overall: the older voucher comes first');
+        assert.match(await order.nth(1).innerText(), /Vchnarr header/, 'Overall: the newer voucher comes after');
+      }
       const ours = page.locator('tbody tr', { hasText: 'Vchnarr header' });
       for (const text of [account.name, account.code, 'detnarr', 'REMNARR', 'vchnarr', 'advance detnarr']) {
         await search.fill('zzz-no-such-record');

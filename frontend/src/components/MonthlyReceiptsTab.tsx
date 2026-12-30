@@ -3,7 +3,7 @@ import { formatCurrency } from '@/context/AppContext';
 import * as api from '@/lib/api';
 import type { ReceiptRow, BusinessAccountRow, ReceiptVoucherRow, SettlementRow } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
-import { matchesRecordSearch } from '@/lib/recordSearch';
+import { matchesRecordSearch, byDateThenNo } from '@/lib/recordSearch';
 import { AccountTag, AccountList, NarrationList, lineNarration } from '@/components/AccountTag';
 import { Calendar, Search, ArrowLeft, FileText, DollarSign, Landmark, CreditCard, ChevronDown, Check, Undo2, ArrowLeftRight } from 'lucide-react';
 import { useDataVersion } from '@/hooks/useDataVersion';
@@ -180,8 +180,13 @@ export default function MonthlyReceiptsTab({ onVoucherUnposted, onSettlementUnpo
       ...monthlySettlements.filter(s => s.voucher_id == null)
         .map((s): RecordGroup => ({ kind: 'settlement', settlement: s, totalAmount: s.amount })),
     ];
-    return combined.sort((a, b) => b.totalAmount - a.totalAmount);
-  }, [voucherCardsData, monthlySettlements]);
+    // Oldest first by date (voucher date, else its first line's), same day by C.Book No / settlement no.
+    const key = (g: RecordGroup) => g.kind === 'settlement'
+      ? { date: g.settlement.settlement_date, no: g.settlement.settlement_id }
+      : { date: voucherLookup.get(g.voucherId)?.voucher_date ?? g.receipts[0]?.receipt_date ?? g.endorsements[0]?.settlement_date,
+          no: voucherLookup.get(g.voucherId)?.voucher_no ?? g.voucherId };
+    return combined.sort((a, b) => byDateThenNo(key(a), key(b)));
+  }, [voucherCardsData, monthlySettlements, voucherLookup]);
 
   // Endorsements made on a voucher are counted on its card, not as settlements of their own.
   const standaloneCount = monthlySettlements.filter(s => s.voucher_id == null).length;

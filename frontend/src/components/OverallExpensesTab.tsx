@@ -3,7 +3,7 @@ import { formatCurrency } from '@/context/AppContext';
 import * as api from '@/lib/api';
 import type { ExpenseRow, BusinessAccountRow, ExpenseVoucherRow } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
-import { matchesRecordSearch } from '@/lib/recordSearch';
+import { matchesRecordSearch, byDateThenNo } from '@/lib/recordSearch';
 import { AccountTag, AccountList, NarrationList, lineNarration } from '@/components/AccountTag';
 import { Calendar, Search, ArrowLeft, FileText, DollarSign, Landmark, CreditCard, ChevronDown, Check, Undo2 } from 'lucide-react';
 import { useDataVersion } from '@/hooks/useDataVersion';
@@ -160,8 +160,13 @@ export default function OverallExpensesTab({ onVoucherUnposted }: OverallExpense
       grp.totalAmount += e.amount;
     });
 
-    return Object.values(groups).sort((a, b) => b.totalAmount - a.totalAmount);
-  }, [overallExpenses]);
+    // Oldest first by date (voucher date, else its first line's), same day by C.Book No.
+    const key = (g: { voucherId: number; expenses: ExpenseRow[] }) => ({
+      date: voucherLookup.get(g.voucherId)?.voucher_date ?? g.expenses[0]?.expense_date,
+      no: voucherLookup.get(g.voucherId)?.voucher_no ?? g.voucherId,
+    });
+    return Object.values(groups).sort((a, b) => byDateThenNo(key(a), key(b)));
+  }, [overallExpenses, voucherLookup]);
 
   // The opened voucher: ALL its lines (not just the ones the list search matched — the total and
   // Unpost are the whole voucher's), narrowed on screen by the voucher's own search box, which
